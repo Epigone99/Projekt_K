@@ -493,7 +493,7 @@ class CyberAvatarWindow(Gtk.Window):
             return True
         if btn == 3:
             menu = Gtk.Menu()
-            it_voice = Gtk.MenuItem(label="🎙 Commande vocale")
+            it_voice = Gtk.MenuItem(label="◎ Commande vocale")
             it_voice.connect("activate", lambda *_: _focus_or_launch_agent(dry_run=dry, action="voice"))
             menu.append(it_voice)
             it_open = Gtk.MenuItem(label="⚡ Ouvrir Agent IA")

@@ -343,6 +343,123 @@ def open_browser_url(url: str) -> bool:
         return False
 
 
+class _AgentIcon(Gtk.DrawingArea):
+    """Icône vectorielle Cairo nette (0 tofu, 0 % CPU) héritant de la couleur GTK du bouton parent."""
+
+    def __init__(self, kind: str, size: int = 14) -> None:
+        super().__init__()
+        self.kind = kind
+        self._size = int(size)
+        self.set_size_request(self._size, self._size)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.connect("draw", self._on_draw)
+
+    def set_kind(self, kind: str) -> None:
+        if self.kind != kind:
+            self.kind = kind
+            self.queue_draw()
+
+    def _on_draw(self, w_obj: Gtk.Widget, cr: cairo.Context) -> bool:
+        import math
+
+        w = max(10.0, float(w_obj.get_allocated_width() or self._size))
+        h = max(10.0, float(w_obj.get_allocated_height() or self._size))
+        cx, cy = w * 0.5, h * 0.5
+        sc_f = min(w, h) / 14.0
+
+        try:
+            ctx = w_obj.get_style_context()
+            rgba = ctx.get_color(ctx.get_state())
+            r, g, b, a = float(rgba.red), float(rgba.green), float(rgba.blue), float(rgba.alpha)
+            if a <= 0.01:
+                r, g, b, a = 0.94, 0.95, 0.97, 0.94
+        except Exception:
+            r, g, b, a = 0.94, 0.95, 0.97, 0.94
+
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(sc_f, sc_f)
+        cr.set_source_rgba(r, g, b, a)
+        cr.set_line_width(1.4)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+
+        if self.kind == "mic":
+            cr.new_sub_path()
+            cr.arc(0.0, -3.4, 2.0, math.pi, 0.0)
+            cr.line_to(2.0, 0.2)
+            cr.arc(0.0, 0.2, 2.0, 0.0, math.pi)
+            cr.close_path()
+            cr.stroke()
+            cr.new_sub_path()
+            cr.arc(0.0, 0.2, 4.1, 0.12 * math.pi, 0.88 * math.pi)
+            cr.stroke()
+            cr.move_to(0.0, 4.3)
+            cr.line_to(0.0, 6.0)
+            cr.move_to(-2.4, 6.0)
+            cr.line_to(2.4, 6.0)
+            cr.stroke()
+        elif self.kind == "stop":
+            rad = 1.2
+            x0, y0, s = -3.2, -3.2, 6.4
+            cr.new_sub_path()
+            cr.arc(x0 + s - rad, y0 + rad, rad, -0.5 * math.pi, 0.0)
+            cr.arc(x0 + s - rad, y0 + s - rad, rad, 0.0, 0.5 * math.pi)
+            cr.arc(x0 + rad, y0 + s - rad, rad, 0.5 * math.pi, math.pi)
+            cr.arc(x0 + rad, y0 + rad, rad, math.pi, 1.5 * math.pi)
+            cr.close_path()
+            cr.fill()
+        elif self.kind in ("vol_on", "vol_off"):
+            cr.move_to(-5.2, -1.9)
+            cr.line_to(-3.1, -1.9)
+            cr.line_to(-0.6, -4.3)
+            cr.line_to(-0.6, 4.3)
+            cr.line_to(-3.1, 1.9)
+            cr.line_to(-5.2, 1.9)
+            cr.close_path()
+            cr.stroke()
+            if self.kind == "vol_on":
+                cr.new_sub_path()
+                cr.arc(-0.4, 0.0, 2.5, -0.35 * math.pi, 0.35 * math.pi)
+                cr.stroke()
+                cr.new_sub_path()
+                cr.arc(-0.4, 0.0, 4.6, -0.35 * math.pi, 0.35 * math.pi)
+                cr.stroke()
+            else:
+                cr.move_to(1.2, -2.2)
+                cr.line_to(5.0, 2.2)
+                cr.move_to(5.0, -2.2)
+                cr.line_to(1.2, 2.2)
+                cr.stroke()
+        elif self.kind == "trash":
+            cr.move_to(-4.8, -3.0)
+            cr.line_to(4.8, -3.0)
+            cr.move_to(-1.8, -4.7)
+            cr.line_to(1.8, -4.7)
+            cr.move_to(-3.5, -3.0)
+            cr.line_to(-2.9, 4.6)
+            cr.line_to(2.9, 4.6)
+            cr.line_to(3.5, -3.0)
+            cr.move_to(-1.1, -0.8)
+            cr.line_to(-1.1, 2.8)
+            cr.move_to(1.1, -0.8)
+            cr.line_to(1.1, 2.8)
+            cr.stroke()
+        elif self.kind == "paste":
+            cr.move_to(-1.8, -3.4)
+            cr.line_to(-3.8, -3.4)
+            cr.line_to(-3.8, 4.8)
+            cr.line_to(3.8, 4.8)
+            cr.line_to(3.8, -3.4)
+            cr.line_to(1.8, -3.4)
+            cr.stroke()
+            cr.rectangle(-1.8, -4.8, 3.6, 2.4)
+            cr.stroke()
+        cr.restore()
+        return False
+
+
 class AgentWindow(BaseMinimalViewerWindow):
     def __init__(
         self,
@@ -413,13 +530,27 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.btn_connect.set_tooltip_text("Connecter Compte Google (`agy login`), Super_Swarm ou Clé API")
         self.btn_connect.connect("clicked", lambda *_: self._toggle_connect_view())
 
-        self.btn_tts = Gtk.Button(label="🔊" if self._tts_enabled else "🔇")
-        self.btn_tts.get_style_context().add_class("pk-ghost")
-        self.btn_tts.set_tooltip_text("Activer / couper la lecture vocale des réponses")
+        self._ico_tts = _AgentIcon("vol_on" if self._tts_enabled else "vol_off", size=14)
+        self._lbl_tts = Gtk.Label(label="Actif" if self._tts_enabled else "Coupé")
+        _tts_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        _tts_box.set_halign(Gtk.Align.CENTER)
+        _tts_box.pack_start(self._ico_tts, False, False, 0)
+        _tts_box.pack_start(self._lbl_tts, False, False, 0)
+        self.btn_tts = Gtk.Button()
+        self.btn_tts.add(_tts_box)
+        self.btn_tts.set_can_focus(False)
+        self._sync_tts_button()
         self.btn_tts.connect("clicked", lambda *_: self._toggle_tts())
 
-        self._btn_clear = Gtk.Button(label="vider")
-        self._btn_clear.get_style_context().add_class("pk-ghost")
+        self._ico_clear = _AgentIcon("trash", size=14)
+        _clr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        _clr_box.set_halign(Gtk.Align.CENTER)
+        _clr_box.pack_start(self._ico_clear, False, False, 0)
+        _clr_box.pack_start(Gtk.Label(label="Vider"), False, False, 0)
+        self._btn_clear = Gtk.Button()
+        self._btn_clear.add(_clr_box)
+        self._btn_clear.get_style_context().add_class("pk-tag")
+        self._btn_clear.set_tooltip_text("Vider l'historique de conversation")
         self._btn_clear.connect("clicked", lambda *_: self._clear_chat())
 
         self._build_ui()
@@ -877,7 +1008,10 @@ class AgentWindow(BaseMinimalViewerWindow):
 
         # 3c. Champ de saisie conversationnel fluide + micro vocal
         in_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.btn_voice = Gtk.Button(label="🎙")
+        self._ico_voice = _AgentIcon("mic", size=15)
+        self.btn_voice = Gtk.Button()
+        self.btn_voice.add(self._ico_voice)
+        self.btn_voice.set_size_request(32, 28)
         self.btn_voice.get_style_context().add_class("pk-tag")
         self.btn_voice.set_can_focus(False)
         self.btn_voice.set_tooltip_text("Commande vocale (clic ou Super+Shift+G)")
@@ -954,7 +1088,6 @@ class AgentWindow(BaseMinimalViewerWindow):
         c_opt.pack_start(self._swarm_row, False, False, 0)
         row_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row_tools.pack_start(self.btn_brain, True, True, 0)
-        self._btn_clear.set_label("🗑 Vider")
         row_tools.pack_start(self._btn_clear, False, False, 0)
         c_opt.pack_start(row_tools, False, False, 0)
         box.pack_start(c_opt, False, False, 0)
@@ -1374,13 +1507,26 @@ class AgentWindow(BaseMinimalViewerWindow):
         lbl = short_map.get(raw, raw[:14])
         return f"◈ {lbl} ▾"
 
+    def _sync_tts_button(self) -> None:
+        self._ico_tts.set_kind("vol_on" if self._tts_enabled else "vol_off")
+        self._lbl_tts.set_text("Actif" if self._tts_enabled else "Coupé")
+        ctx = self.btn_tts.get_style_context()
+        ctx.remove_class("pk-tag-active")
+        ctx.remove_class("pk-tag")
+        ctx.add_class("pk-tag-active" if self._tts_enabled else "pk-tag")
+        self.btn_tts.set_tooltip_text(
+            "Lecture vocale : ON (cliquer pour couper)"
+            if self._tts_enabled
+            else "Lecture vocale : OFF (cliquer pour activer)"
+        )
+
     def _toggle_tts(self) -> None:
         self._tts_enabled = not self._tts_enabled
         if not self._tts_enabled:
             self._speaker.stop()
             self._speaking = False
             self.cyber_strip.queue_draw()
-        self.btn_tts.set_label("🔊" if self._tts_enabled else "🔇")
+        self._sync_tts_button()
         if os.environ.get("PROJECT_K_DRY_RUN") != "1" or os.environ.get("PROJECT_K_VOICE_CFG_PATH"):
             set_voice_settings(auto_speak=self._tts_enabled)
 
@@ -1732,7 +1878,7 @@ class AgentWindow(BaseMinimalViewerWindow):
             return
 
         self._listening = True
-        self.btn_voice.set_label("■")
+        self._ico_voice.set_kind("stop")
         ctx = self.btn_voice.get_style_context()
         ctx.remove_class("pk-tag")
         ctx.add_class("pk-tag-active")
@@ -1753,7 +1899,7 @@ class AgentWindow(BaseMinimalViewerWindow):
             except Exception:
                 pass
             self._voice_anim_id = 0
-        self.btn_voice.set_label("🎙")
+        self._ico_voice.set_kind("mic")
         ctx = self.btn_voice.get_style_context()
         ctx.remove_class("pk-tag-active")
         ctx.add_class("pk-tag")
@@ -1804,7 +1950,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         if not text or self._busy:
             return
         self.entry_prompt.set_text("")
-        self._add_bubble("USER", f"🎙 {text}" if from_voice else text)
+        self._add_bubble("USER", f"◎ {text}" if from_voice else text)
         self._busy = True
         self.btn_send.set_sensitive(False)
         self.lbl_status.set_text("traitement...")
@@ -1978,7 +2124,9 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.entry_agy_code.get_style_context().add_class("pk-minimal-entry")
         self._agy_code_row.pack_start(self.entry_agy_code, True, True, 0)
 
-        btn_g_paste = Gtk.Button(label="📋")
+        btn_g_paste = Gtk.Button()
+        btn_g_paste.add(_AgentIcon("paste", size=14))
+        btn_g_paste.set_size_request(28, 26)
         btn_g_paste.set_tooltip_text("Coller depuis le presse-papiers")
         btn_g_paste.get_style_context().add_class("pk-tag")
         btn_g_paste.connect(
@@ -2186,7 +2334,12 @@ class AgentWindow(BaseMinimalViewerWindow):
         btn_open_web.connect("clicked", lambda *_: open_browser_url(ProjectKAIAgent.GOOGLE_AI_STUDIO_URL))
         row_open.pack_start(btn_open_web, False, False, 0)
 
-        btn_paste = Gtk.Button(label="📋 Coller")
+        _paste_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        _paste_box.set_halign(Gtk.Align.CENTER)
+        _paste_box.pack_start(_AgentIcon("paste", size=14), False, False, 0)
+        _paste_box.pack_start(Gtk.Label(label="Coller"), False, False, 0)
+        btn_paste = Gtk.Button()
+        btn_paste.add(_paste_box)
         btn_paste.get_style_context().add_class("pk-tag")
         row_open.pack_start(btn_paste, False, False, 0)
         tab_key.pack_start(row_open, False, False, 2)
@@ -2259,11 +2412,11 @@ class AgentWindow(BaseMinimalViewerWindow):
         has_vosk_mdl = find_vosk_model() is not None
         stt_list = detect_stt_backends(self.ai_agent)
         if has_vosk_mod and has_vosk_mdl:
-            v_txt = "🎙 Voix FR hors-ligne : Vosk prêt"
+            v_txt = "◎ Voix FR hors-ligne : Vosk prêt"
         elif stt_list:
-            v_txt = f"🎙 Voix : {', '.join(stt_list)}"
+            v_txt = f"◎ Voix : {', '.join(stt_list)}"
         else:
-            v_txt = "🎙 Voix hors-ligne : modèle FR requis"
+            v_txt = "◎ Voix hors-ligne : modèle FR requis"
         lbl_voice_st = Gtk.Label(label=v_txt, xalign=0)
         lbl_voice_st.set_ellipsize(Pango.EllipsizeMode.END)
         lbl_voice_st.set_max_width_chars(30)
@@ -2285,7 +2438,7 @@ class AgentWindow(BaseMinimalViewerWindow):
                         if not getattr(self, "_alive", False):
                             return False
                         btn_dl_vosk.set_sensitive(not ok_dl)
-                        lbl_voice_st.set_text("🎙 Voix FR hors-ligne : Vosk prêt" if ok_dl else msg_dl[:48])
+                        lbl_voice_st.set_text("◎ Voix FR hors-ligne : Vosk prêt" if ok_dl else msg_dl[:48])
                         if ok_dl:
                             btn_dl_vosk.hide()
                         return False

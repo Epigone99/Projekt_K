@@ -2840,10 +2840,15 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         finally:
             av_win.destroy()
 
-        # 2. Agent IA : page Paramètres dédiée + en-tête allégé
+        # 2. Agent IA : page Paramètres dédiée, en-tête allégé & icônes Cairo (zéro emoji SMP tofu)
         from app.ai_agent import ProjectKAIAgent
-        from app.pk_agent import AgentWindow
+        from app.pk_agent import AgentWindow, _AgentIcon
         from app.storage_engine import StorageEngine
+
+        for src_p in (REPO_ROOT / "app" / "pk_agent.py", REPO_ROOT / "overlay-os" / "avatar" / "pk-avatar.py"):
+            src_txt = src_p.read_text(encoding="utf-8")
+            smp = [ch for ch in src_txt if ord(ch) >= 0x1F000]
+            self.assertEqual(smp, [], f"SMP emoji tofu found in {src_p}: {smp}")
 
         se = StorageEngine(config_path=te.config_path)
         ag = ProjectKAIAgent(te, se)
@@ -2859,6 +2864,24 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             for attr in ("btn_model", "btn_connect", "btn_voice_set", "btn_tts", "sw_swarm", "btn_brain", "_btn_clear"):
                 w = getattr(ag_win, attr)
                 self.assertIsNotNone(w.get_parent(), f"{attr} should be attached inside settings page")
+            self.assertIsInstance(ag_win._ico_voice, _AgentIcon)
+            self.assertIsInstance(ag_win._ico_tts, _AgentIcon)
+            self.assertIsInstance(ag_win._ico_clear, _AgentIcon)
+            self.assertEqual(ag_win._ico_voice.kind, "mic")
+            init_tts = ag_win._tts_enabled
+            ag_win._toggle_tts()
+            self.assertEqual(ag_win._tts_enabled, not init_tts)
+            self.assertEqual(ag_win._ico_tts.kind, "vol_on" if ag_win._tts_enabled else "vol_off")
+            self.assertEqual(ag_win._lbl_tts.get_text(), "Actif" if ag_win._tts_enabled else "Coupé")
+            ag_win._toggle_tts()
+            self.assertEqual(ag_win._tts_enabled, init_tts)
+            self.assertEqual(ag_win._ico_tts.kind, "vol_on" if init_tts else "vol_off")
+            self.assertEqual(ag_win._lbl_tts.get_text(), "Actif" if init_tts else "Coupé")
+            surf_a = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
+            ctx_a = cairo.Context(surf_a)
+            for kind in ("mic", "stop", "vol_on", "vol_off", "trash", "paste"):
+                ico_a = _AgentIcon(kind, size=14)
+                ico_a._on_draw(ico_a, ctx_a)
         finally:
             ag_win.destroy()
 
