@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROJECT_K // ZEN STARTPAGE</title>
+  <link rel="stylesheet" href="../theme-vars.css" />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background: var(--pk-bg-rgba);
+      color: var(--pk-fg);
+      font-family: monospace;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .frame {
+      width: 100%;
+      max-width: 820px;
+      border: 1px solid var(--pk-border);
+      border-radius: var(--pk-radius);
+      padding: 26px;
+      background: var(--pk-panel-rgba);
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--pk-border);
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+      font-size: 13px;
+    }
+    .badge {
+      border: 1px solid var(--pk-accent);
+      color: var(--pk-accent);
+      padding: 2px 8px;
+      font-weight: bold;
+    }
+    .search-row,
+    .ai-row {
+      margin-bottom: 16px;
+    }
+    input[type="text"] {
+      width: 100%;
+      background: var(--pk-bg-rgba);
+      border: 1px solid var(--pk-border);
+      border-radius: var(--pk-radius);
+      color: var(--pk-fg);
+      font-family: monospace;
+      font-size: 13px;
+      padding: 10px 12px;
+      outline: none;
+    }
+    input[type="text"]:focus {
+      border-color: var(--pk-accent);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      font-size: 12px;
+    }
+    .card {
+      border: 1px solid var(--pk-border);
+      border-radius: var(--pk-radius);
+      padding: 12px;
+    }
+    .card h3 {
+      color: var(--pk-accent);
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .card a,
+    .comp-item {
+      display: block;
+      color: var(--pk-muted);
+      text-decoration: none;
+      padding: 3px 0;
+    }
+    .card a:hover {
+      color: var(--pk-accent);
+    }
+    .ai-output {
+      margin-top: 8px;
+      color: var(--pk-muted);
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame" id="startpage-root">
+    <div class="header">
+      <span class="badge" id="theme-badge">PROJECT_K // MONOCHROME-WIREFRAME</span>
+      <span id="ai-badge">AI: GEMINI</span>
+      <span id="clock">00:00:00</span>
+    </div>
+
+    <form class="search-row" id="search-form" action="https://duckduckgo.com/" method="get">
+      <input type="text" id="search-input" name="q" placeholder="❯ Rechercher sur le Web..." />
+    </form>
+
+    <form class="ai-row" id="ai-form">
+      <input type="text" id="ai-input" placeholder="❯ Instruction Agent IA Project_K (pkctl ai)..." />
+      <div class="ai-output" id="ai-output">Agent IA prêt.</div>
+    </form>
+
+    <div class="grid">
+      <div class="card">
+        <h3>▸ COMPARTIMENTS</h3>
+        <div id="compartments-list"></div>
+      </div>
+      <div class="card">
+        <h3>⚡ AGENT IA &amp; OUTILS</h3>
+        <div id="ai-tools-list">
+          <a href="https://aistudio.google.com/">Gemini Studio</a>
+          <a href="http://127.0.0.1:11434">Ollama Local</a>
+          <a href="https://github.com/">GitHub</a>
+        </div>
+      </div>
+      <div class="card">
+        <h3>☁ CLOUD &amp; MÉDIAS</h3>
+        <div id="cloud-links-list">
+          <a href="https://drive.google.com/">Google Drive</a>
+          <a href="https://login.tailscale.com/">Tailscale Réseau</a>
+          <a href="https://music.youtube.com/">YouTube Music (Lymusic)</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="startpage-data.js"></script>
+  <script>
+    (function () {
+      const fallbackData = {
+        theme: { id: "monochrome-wireframe", name: "Monochrome / Wireframe", opacity: 0.84 },
+        compartments: [
+          { id: "home_ws", name: "home", path: "~/Home", is_file: false, default_mode: "local" },
+          { id: "pprojets", name: "pprojets", path: "~/Home/PProjets", is_file: false, default_mode: "synced" },
+          { id: "gdrive_mount", name: "google drive", path: "~/GoogleDrive", is_file: false, default_mode: "cloud" }
+        ],
+        ai: { provider: "gemini", model: "gemini-2.5-flash" },
+        hud: { lol_fastswitch_enabled: false, lol_mode: "efibootmgr" }
+      };
+
+      const data = (window && window.PROJECT_K_DATA) ? window.PROJECT_K_DATA : fallbackData;
+      if (window && !window.PROJECT_K_DATA) {
+        window.PROJECT_K_DATA = data;
+      }
+
+      function renderStartpage() {
+        const themeBadge = document.getElementById("theme-badge");
+        if (themeBadge && data.theme) {
+          themeBadge.textContent = "PROJECT_K // " + (data.theme.name || data.theme.id || "MONOCHROME") + " (" + (data.theme.id || "") + ")";
+        }
+
+        const aiBadge = document.getElementById("ai-badge");
+        const aiOut = document.getElementById("ai-output");
+        if (data.ai) {
+          const prov = String(data.ai.provider || "gemini").toUpperCase();
+          const mod = String(data.ai.model || "");
+          if (aiBadge) {
+            aiBadge.textContent = "AI // " + prov + (mod ? " (" + mod + ")" : "");
+          }
+          if (aiOut) {
+            aiOut.textContent = "Agent IA actif : " + prov + " " + mod + " | Thème : " + (data.theme ? data.theme.name : "");
+          }
+        }
+
+        const compContainer = document.getElementById("compartments-list");
+        if (compContainer && Array.isArray(data.compartments)) {
+          const lines = [];
+          for (let i = 0; i < data.compartments.length; i++) {
+            const c = data.compartments[i];
+            const mode = String(c.default_mode || c.mode || "local").toLowerCase();
+            const rawPath = String(c.path || "");
+            const fileHref = rawPath.startsWith("file://") ? rawPath : ("file://" + rawPath);
+            const link = document.createElement("a");
+            link.className = "comp-item";
+            link.setAttribute("href", fileHref);
+            link.textContent = (c.name || c.id) + " [" + mode + "] -> " + fileHref;
+            compContainer.appendChild(link);
+            lines.push(link.textContent);
+          }
+          compContainer.innerHTML = lines.join("<br/>");
+        }
+
+        const aiForm = document.getElementById("ai-form");
+        const aiInput = document.getElementById("ai-input");
+        if (aiForm && aiInput && aiOut) {
+          aiForm.addEventListener("submit", function (ev) {
+            if (ev && ev.preventDefault) ev.preventDefault();
+            const q = String(aiInput.value || "").trim();
+            if (q) {
+              aiOut.textContent = "[" + String((data.ai && data.ai.provider) || "gemini").toUpperCase() + "] Exécution via pkctl ai : " + q;
+            }
+          });
+        }
+      }
+
+      const updateClock = function () {
+        const el = document.getElementById("clock");
+        if (el) {
+          el.textContent = new Date().toLocaleTimeString("fr-FR");
+        }
+      };
+
+      renderStartpage();
+      updateClock();
+      setInterval(updateClock, 1000);
+    })();
+  </script>
+</body>
+</html>

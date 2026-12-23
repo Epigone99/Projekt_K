@@ -1,0 +1,2924 @@
+#!/usr/bin/env python3
+"""
+Tests isolés pour le polish de la suite `app/`, le pont Firefox/Zen de Vault,
+et les 5 nouvelles applications Project_K (`pk_notes`, `pk_calc`, `pk_clock`, `pk_archive`, `pk_hub`).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+
+from app.ai_agent import ProjectKAIAgent
+from app.main import ProjectKWindow
+from app.pk_agent import AgentWindow
+from app.pk_archive import ArchiveWindow, create_archive, extract_archive, list_archive
+from app.pk_calc import CalcWindow, convert_unit, safe_eval_expr
+from app.pk_clock import CalendarStore, ClockWindow, format_duration
+from app.pk_color import ColorWindow, contrast_ratio, generate_harmonies, parse_hex_color, rgb_to_hex
+from app.pk_devtools import DevToolsWindow, compute_hashes, compute_unified_diff, decode_jwt_local, format_json_text, run_regex_test
+from app.pk_hub import HubWindow, available_apps
+from app.pk_kanban import KanbanStore, KanbanWindow
+from app.pk_media import MediaWindow, fmt_mmss, scan_audio_files
+from app.pk_nettools import NetToolsWindow, parse_port_list, resolve_dns
+from app.pk_notes import NotesStore, NotesWindow, count_tasks, toggle_task_line
+from app.pk_perf import PerfWindow
+from app.pk_store import APP_KNOWLEDGE_CATALOG, StoreWindow, get_install_methods, pick_install_command, resolve_app_query
+from app.pk_term import TerminalWindow
+from app.pk_vault import VaultWindow
+from app.pk_vault_bridge import (
+    EXTENSION_ID,
+    NATIVE_HOST_NAME,
+    VaultIPCServer,
+    handle_vault_rpc,
+    install_native_messaging_manifest,
+    read_native_message,
+    send_ipc_request,
+    write_native_message,
+)
+from app.theme_engine import ThemeEngine
+
+GTK_AVAILABLE = Gtk.init_check([])[0]
+REPO_SETTINGS = REPO_ROOT / "config" / "settings.json"
+REPO_STATE = REPO_ROOT / "config" / "storage_state.json"
+
+
+class _IsolatedAppSuiteCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="pk_suite_test_")
+        self.troot = Path(self._tmp.name)
+        self.cfg_dir = self.troot / "config"
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(REPO_ROOT / "config" / "themes", self.cfg_dir / "themes")
+
+        self.ws_dir = self.troot / "compartments" / "ws"
+        self.ws_dir.mkdir(parents=True, exist_ok=True)
+        cfg = json.loads(REPO_SETTINGS.read_text(encoding="utf-8"))
+        cfg["compartments_root"] = str(self.troot / "compartments")
+        cfg["compartments"] = [
+            {"id": "ws", "name": "ws", "path": str(self.ws_dir), "is_file": False, "default_mode": "local"}
+        ]
+        cfg["cloud_backend"]["gdrive_mount_dir"] = str(self.troot / "gdrive")
+        cfg["cloud_backend"]["fallback_vault_dir"] = str(self.troot / "vault")
+        self.cfg_path = self.cfg_dir / "settings.json"
+        self.cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        shutil.copy2(REPO_STATE, self.cfg_dir / "storage_state.json")
+
+        self._repo_settings_before = REPO_SETTINGS.read_bytes()
+        self._repo_state_before = REPO_STATE.read_bytes()
+
+        self._env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "PROJECT_K_CONFIG_PATH": str(self.cfg_path),
+                "PROJECT_K_STATE_PATH": str(self.cfg_dir / "storage_state.json"),
+                "PROJECT_K_THEMES_DIR": str(self.cfg_dir / "themes"),
+                "PROJECT_K_EXPORT_ROOT": str(self.troot / "exports"),
+                "PROJECT_K_VAULT_DIR": str(self.troot / "vault"),
+                "PROJECT_K_GDRIVE_DIR": str(self.troot / "gdrive"),
+                "PROJECT_K_COMPARTMENTS_ROOT": str(self.troot / "compartments"),
+                "PROJECT_K_NOTES_DIR": str(self.troot / "notes"),
+                "PROJECT_K_CALENDAR_PATH": str(self.troot / "calendar.json"),
+                "PROJECT_K_VAULT_SOCK": str(self.troot / "vault.sock"),
+                "RCLONE_CONFIG": str(self.troot / "rclone_isolated.conf"),
+                "PROJECT_K_SKIP_FUSERMOUNT": "1",
+                "PROJECT_K_DRY_RUN": "1",
+            },
+            clear=False,
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        self.assertEqual(REPO_SETTINGS.read_bytes(), self._repo_settings_before)
+        self.assertEqual(REPO_STATE.read_bytes(), self._repo_state_before)
+        self._tmp.cleanup()
+
+
+class TestVaultFirefoxZenBridge(_IsolatedAppSuiteCase):
+    def test_ipc_socket_permissions_lock_state_and_username_matching(self) -> None:
+        sock_path = self.troot / "test_vault.sock"
+        state = {"unlocked": False}
+        entries = [
+            {"group": "Web", "title": "GitHub", "username": "alice", "password": "pw_alice", "url": "https://github.com/login"},
+            {"group": "Web", "title": "GitHub Pro", "username": "bob@corp.io", "password": "pw_bob", "url": "https://github.com"},
+            {"group": "Web", "title": "GitLab", "username": "alice", "password": "pw_gl", "url": "https://gitlab.com"},
+        ]
+        srv = VaultIPCServer(
+            is_unlocked_fn=lambda: state["unlocked"],
+            get_entries_fn=lambda: entries,
+            socket_path=sock_path,
+        )
+        self.assertTrue(srv.start())
+        self.addCleanup(srv.stop)
+
+        # Permissions 0600 (propriétaire uniquement)
+        mode = stat.S_IMODE(sock_path.stat().st_mode)
+        self.assertEqual(mode, 0o600)
+
+        # Verrouillé -> refus propre
+        st_locked = send_ipc_request({"action": "status"}, socket_path=sock_path)
+        self.assertTrue(st_locked["ok"])
+        self.assertFalse(st_locked["unlocked"])
+
+        q_locked = send_ipc_request({"action": "query", "url": "https://github.com"}, socket_path=sock_path)
+        self.assertFalse(q_locked["ok"])
+        self.assertTrue(q_locked.get("locked"))
+
+        # Déverrouillé -> query ne fuit PAS les mots de passe
+        state["unlocked"] = True
+        q = send_ipc_request({"action": "query", "url": "https://gist.github.com/login"}, socket_path=sock_path)
+        self.assertTrue(q["ok"])
+        self.assertEqual(len(q["credentials"]), 2)
+        for c in q["credentials"]:
+            self.assertNotIn("password", c)
+
+        # lookup_by_username -> renvoie le mdp exact correspondant au username
+        lk = send_ipc_request(
+            {"action": "lookup_by_username", "url": "https://github.com/session", "username": "bob@corp.io"},
+            socket_path=sock_path,
+        )
+        self.assertTrue(lk["ok"])
+        self.assertTrue(lk["exact"])
+        self.assertEqual(lk["credential"]["password"], "pw_bob")
+
+        # lookup_by_username sans username quand plusieurs comptes -> liste sans mdp
+        lk_multi = send_ipc_request(
+            {"action": "lookup_by_username", "url": "https://github.com/session", "username": ""},
+            socket_path=sock_path,
+        )
+        self.assertTrue(lk_multi["ok"])
+        self.assertFalse(lk_multi["exact"])
+        self.assertEqual(len(lk_multi["credentials"]), 2)
+
+        # get_password par id
+        cid = lk_multi["credentials"][0]["id"]
+        gp = send_ipc_request({"action": "get_password", "id": cid, "url": "https://github.com"}, socket_path=sock_path)
+        self.assertTrue(gp["ok"])
+        self.assertIn(gp["password"], ("pw_alice", "pw_bob"))
+
+    def test_native_messaging_framing_and_manifest_install(self) -> None:
+        buf = io.BytesIO()
+        write_native_message(buf, {"action": "status", "test": "éà"})
+        buf.seek(0)
+        decoded = read_native_message(buf)
+        self.assertEqual(decoded, {"action": "status", "test": "éà"})
+
+        # Dry-run n'écrit rien
+        target_dir = self.troot / "nm_hosts"
+        paths_dry = install_native_messaging_manifest(manifest_dirs=[target_dir], dry_run=True)
+        self.assertEqual(len(paths_dry), 1)
+        self.assertFalse(Path(paths_dry[0]).exists())
+
+        # Install réel dans répertoire isolé
+        paths = install_native_messaging_manifest(manifest_dirs=[target_dir], dry_run=False)
+        manifest_file = Path(paths[0])
+        self.assertTrue(manifest_file.exists())
+        data = json.loads(manifest_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["name"], NATIVE_HOST_NAME)
+        self.assertEqual(data["type"], "stdio")
+        self.assertIn(EXTENSION_ID, data["allowed_extensions"])
+
+        # Vérifier le manifeste de l'extension Firefox / Zen
+        ext_manifest = json.loads((REPO_ROOT / "app" / "vault-extension" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ext_manifest["browser_specific_settings"]["gecko"]["id"], EXTENSION_ID)
+        self.assertIn("nativeMessaging", ext_manifest["permissions"])
+
+
+class TestCoreLogicNewApps(_IsolatedAppSuiteCase):
+    def test_notes_store_and_tasks(self) -> None:
+        st = NotesStore(self.troot / "notes_dir")
+        p = st.create_note("Idées", "# Idées\n- [ ] Faire A\n- [x] Faire B\n")
+        self.assertEqual(count_tasks(p.read_text(encoding="utf-8")), (1, 2))
+        updated = toggle_task_line(p.read_text(encoding="utf-8"), 1)
+        self.assertEqual(count_tasks(updated), (2, 2))
+        st.save_note(p, updated)
+        listed = st.list_notes("Faire A")
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["tasks_done"], 2)
+        st.delete_note(p)
+        self.assertEqual(st.list_notes(), [])
+
+    def test_calc_safe_eval_and_units(self) -> None:
+        self.assertAlmostEqual(safe_eval_expr("2^10 + sqrt(81)"), 1033.0)
+        self.assertAlmostEqual(safe_eval_expr("ans / 2", ans=84.0), 42.0)
+        self.assertAlmostEqual(convert_unit("Température", 0.0, "°C", "°F"), 32.0)
+        self.assertAlmostEqual(convert_unit("Données", 2.0, "GiB", "MiB"), 2048.0)
+        self.assertAlmostEqual(convert_unit("Longueur", 1.0, "km", "m"), 1000.0)
+        # Blocage d'injection de code
+        with self.assertRaises(ValueError):
+            safe_eval_expr("__import__('os').system('id')")
+
+    def test_clock_calendar_store(self) -> None:
+        self.assertEqual(format_duration(90), "01:30")
+        self.assertEqual(format_duration(65.5, show_centis=True), "01:05.50")
+        st = CalendarStore(self.troot / "cal.json")
+        st.add_event("2026-12-09", "Deploy Project_K")
+        self.assertEqual(len(st.get_day("2026-12-09")), 1)
+        st.toggle_event("2026-12-09", 0)
+        self.assertTrue(st.get_day("2026-12-09")[0]["done"])
+        st.remove_event("2026-12-09", 0)
+        self.assertEqual(st.get_day("2026-12-09"), [])
+
+    def test_archive_create_extract_and_zipslip_protection(self) -> None:
+        src_dir = self.troot / "src_files"
+        src_dir.mkdir()
+        f1 = src_dir / "doc.txt"
+        f1.write_text("contenu archive\n", encoding="utf-8")
+
+        for ext in ("test.zip", "test.tar.gz"):
+            arc = create_archive([f1], self.troot / ext)
+            entries = list_archive(arc)
+            self.assertEqual(len(entries), 1)
+            out_dir = self.troot / f"out_{ext}"
+            self.assertEqual(extract_archive(arc, out_dir), 1)
+            self.assertEqual((out_dir / "doc.txt").read_text(encoding="utf-8"), "contenu archive\n")
+
+        evil_zip = self.troot / "evil.zip"
+        with zipfile.ZipFile(evil_zip, "w") as zf:
+            zf.writestr("../../pwn.txt", "bad")
+        with self.assertRaises(ValueError):
+            extract_archive(evil_zip, self.troot / "safe_out")
+
+    def test_hub_catalog(self) -> None:
+        apps = available_apps()
+        ids = {a["id"] for a in apps}
+        self.assertTrue(
+            {"files", "vault", "term", "perf", "notes", "kanban", "clock", "devtools", "nettools", "calc", "color", "media", "archive", "agent", "store"}.issubset(ids)
+        )
+
+    def test_ai_app_store_resolution_and_command_generation(self) -> None:
+        self.assertGreaterEqual(len(APP_KNOWLEDGE_CATALOG), 40)
+        res = resolve_app_query("montage video", use_network_ai=False)
+        self.assertTrue(any(it["id"] == "kdenlive" for it in res["items"]))
+        res_unknown = resolve_app_query("mon-paquet-inconnu", use_network_ai=False)
+        self.assertEqual(res_unknown["items"][0]["id"], "mon-paquet-inconnu")
+
+        fake_arch = {"pacman": True, "yay": True, "paru": False, "apt": False, "dnf": False, "flatpak": True, "snap": False, "primary": "yay"}
+        cmd_arch = pick_install_command({"id": "kdenlive", "pacman": "kdenlive", "flatpak": "org.kde.kdenlive"}, fake_arch)
+        self.assertIsNotNone(cmd_arch)
+        self.assertIn("kdenlive", cmd_arch)
+        cmd_fp = pick_install_command({"id": "kdenlive", "pacman": "kdenlive", "flatpak": "org.kde.kdenlive"}, fake_arch, prefer_flatpak=True)
+        self.assertEqual(cmd_fp, ["flatpak", "install", "-y", "flathub", "org.kde.kdenlive"])
+
+        fake_apt = {"pacman": False, "yay": False, "paru": False, "apt": True, "dnf": False, "flatpak": False, "snap": False, "primary": "apt"}
+        cmd_apt = pick_install_command({"id": "kdenlive", "apt": "kdenlive"}, fake_apt)
+        self.assertIsNotNone(cmd_apt)
+        self.assertIn("apt-get", cmd_apt)
+
+        # Classement multi-méthodes : doit conseiller automatiquement la voie AUTO-UPDATE
+        zen_item = resolve_app_query("zen browser", use_network_ai=False)["items"][0]
+        methods_arch = get_install_methods(zen_item, fake_arch)
+        self.assertGreaterEqual(len(methods_arch), 3)  # aur + flatpak + official
+        self.assertTrue(methods_arch[0]["recommended"])
+        self.assertTrue(methods_arch[0]["auto_update"])
+        self.assertFalse(methods_arch[-1]["auto_update"])
+        self.assertEqual(methods_arch[-1]["id"], "official")
+
+    def test_devtools_nettools_color_media_kanban_logic(self) -> None:
+        # DevTools
+        self.assertIn('"k": 1', format_json_text('{"z":2,"k":1}', sort_keys=True))
+        self.assertEqual(len(compute_hashes(b"abc")["sha256"]), 64)
+        self.assertEqual(len(run_regex_test(r"(\d+)", "a12 b34")), 2)
+        self.assertIn("+new", compute_unified_diff("old\n", "new\n"))
+
+        # NetTools
+        self.assertEqual(parse_port_list("22,80,443,8080-8081"), [22, 80, 443, 8080, 8081])
+        self.assertGreaterEqual(len(resolve_dns("localhost")["ips"]), 1)
+
+        # Color Studio
+        self.assertEqual(parse_hex_color("#0f8"), (0, 255, 136))
+        self.assertEqual(rgb_to_hex(0, 240, 255), "#00f0ff")
+        self.assertGreater(contrast_ratio((255, 255, 255), (0, 0, 0)), 20.9)
+        self.assertEqual(len(generate_harmonies(255, 77, 26)), 8)
+
+        # Media
+        self.assertEqual(fmt_mmss(125), "02:05")
+        mdir = self.troot / "music"
+        mdir.mkdir()
+        t1 = mdir / "song.flac"
+        t1.write_bytes(b"")
+        self.assertEqual(scan_audio_files(mdir), [t1.resolve()])
+
+        # Kanban
+        ks = KanbanStore(self.troot / "kanban.json")
+        ks.create_board("Dev")
+        c = ks.add_card("Build", col="todo", priority="HIGH", tag="pk")
+        self.assertTrue(ks.move_card(c["id"], 1))
+        self.assertEqual([x for x in ks.get_cards() if x["id"] == c["id"]][0]["col"], "doing")
+        ks.cycle_priority(c["id"])
+        ks.delete_card(c["id"])
+        self.assertEqual(ks.get_cards(), [])
+
+
+@unittest.skipUnless(GTK_AVAILABLE, "GTK display not available")
+class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
+    def test_main_navigation_history_breadcrumbs_and_sort(self) -> None:
+        d1 = self.ws_dir / "alpha"
+        d2 = self.ws_dir / "beta"
+        d1.mkdir()
+        d2.mkdir()
+        (self.ws_dir / "small.txt").write_text("a", encoding="utf-8")
+        (self.ws_dir / "large.txt").write_text("x" * 2048, encoding="utf-8")
+
+        win = ProjectKWindow(start_timers=False, spawn_shell=False, export_on_init=False)
+        self.addCleanup(win.destroy)
+
+        win.navigate_to(d1, sync_terminal=False)
+        win.navigate_to(d2, sync_terminal=False)
+        self.assertEqual(win.current_dir, d2.resolve())
+        self.assertTrue(win.navigate_back())
+        self.assertEqual(win.current_dir, d1.resolve())
+        self.assertTrue(win.navigate_forward())
+        self.assertEqual(win.current_dir, d2.resolve())
+
+        win._cycle_sort_mode()
+        self.assertEqual((win.sort_by, win.sort_desc), ("name", True))
+        win._cycle_sort_mode()
+        self.assertEqual((win.sort_by, win.sort_desc), ("size", True))
+
+        # Vérifie que la barre plein écran s'active bien
+        with mock.patch.object(win, "fullscreen"), mock.patch.object(win, "unfullscreen"):
+            win.toggle_fullscreen(True)
+            self.assertTrue(win.fs_topbar_event.get_visible())
+            self.assertIs(win.topbar_content.get_parent(), win.fs_topbar_slot)
+            win.toggle_fullscreen(False)
+            self.assertFalse(win.fs_topbar_event.get_visible())
+            self.assertIs(win.topbar_content.get_parent(), win.topbar)
+
+    def test_all_apps_bounds_and_fullscreen_topbar_persistence(self) -> None:
+        te = ThemeEngine(dry_run=True)
+        windows = [
+            ("notes", NotesWindow(notes_dir=self.troot / "n_ui", theme_engine=te, standalone=False), 900),
+            ("calc", CalcWindow(theme_engine=te, standalone=False), 640),
+            ("clock", ClockWindow(calendar_path=self.troot / "c_ui.json", theme_engine=te, standalone=False, start_timer=False), 700),
+            ("archive", ArchiveWindow(theme_engine=te, standalone=False), 820),
+            ("hub", HubWindow(theme_engine=te, standalone=False), 760),
+            ("perf", PerfWindow(theme_engine=te, standalone=False, start_timer=False), 860),
+            ("vault", VaultWindow(db=None, keyfile=None, theme_engine=te, standalone=False, enable_ipc=False), 880),
+            ("media", MediaWindow(music_dir=self.troot, theme_engine=te, standalone=False, start_timer=False), 760),
+            ("devtools", DevToolsWindow(theme_engine=te, standalone=False), 860),
+            ("nettools", NetToolsWindow(theme_engine=te, standalone=False), 820),
+            ("color", ColorWindow(swatches_path=self.troot / "sw.json", theme_engine=te, standalone=False), 720),
+            ("kanban", KanbanWindow(kanban_path=self.troot / "kb.json", theme_engine=te, standalone=False), 940),
+            ("store", StoreWindow(theme_engine=te, standalone=False), 820),
+            ("agent", AgentWindow(theme_engine=te, standalone=False), 860),
+        ]
+        for name, win, default_w in windows:
+            self.addCleanup(win.destroy)
+            win.show_all()
+            mw, _nw = win.get_preferred_width()
+            self.assertLessEqual(
+                mw,
+                default_w,
+                f"{name} minimum width ({mw}px) dépasse sa largeur par défaut ({default_w}px) !",
+            )
+            # Simule le passage en plein écran WM (Gdk.WindowState.FULLSCREEN)
+            ev_fs = mock.MagicMock()
+            ev_fs.new_window_state = Gdk.WindowState.FULLSCREEN
+            win._on_window_state_event(win, ev_fs)
+            self.assertTrue(win.fs_topbar_event.get_visible(), f"{name}: fs_topbar doit être visible en fullscreen")
+            self.assertIs(win.topbar_content.get_parent(), win.fs_topbar_slot)
+
+            ev_norm = mock.MagicMock()
+            ev_norm.new_window_state = Gdk.WindowState(0)
+            win._on_window_state_event(win, ev_norm)
+            self.assertFalse(win.fs_topbar_event.get_visible())
+            self.assertIs(win.topbar_content.get_parent(), win.topbar)
+
+    def test_terminal_window_escape_does_not_close_and_has_tabs(self) -> None:
+        te = ThemeEngine(dry_run=True)
+        with mock.patch("gi.repository.Vte.Terminal.spawn_sync", return_value=(True, 11111)):
+            win = TerminalWindow(theme_engine=te, standalone=False)
+            self.addCleanup(win.destroy)
+            ev_esc = mock.MagicMock()
+            ev_esc.keyval = Gdk.KEY_Escape
+            ev_esc.state = 0
+            # Escape ne doit PAS être intercepté par _on_base_key_press dans un terminal
+            self.assertFalse(win._on_base_key_press(win, ev_esc))
+            win.new_tab()
+            self.assertEqual(len(win._tabs), 2)
+            self.assertTrue(win.tab_bar.get_visible())
+
+    def test_standalone_pkv_vault_without_keepass(self) -> None:
+        from app.pk_vault import KeePassBackend, PKV_MAGIC, VaultError, generate_totp
+
+        db_path = self.troot / "standalone.pkv"
+        pw = "MasterPass#2026!"
+
+        # Simule une machine SANS KeePassXC installé
+        with mock.patch("app.pk_vault.shutil.which", return_value=None):
+            b = KeePassBackend(db_path, None)
+            b._pkv_iterations = 20_000
+            self.assertIsNone(b.binary)
+            self.assertTrue(b.is_native_format())
+
+            # Création + permissions 0600 + en-tête magique
+            b.create_vault(pw, initial_groups=["Web", "Travail/SSH"])
+            self.assertTrue(db_path.exists())
+            self.assertEqual(db_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(db_path.read_bytes()[: len(PKV_MAGIC)], PKV_MAGIC)
+
+            # Mauvais mot de passe refusé
+            with self.assertRaises(VaultError):
+                b.load_all("wrong-pass")
+
+            # Chargement initial
+            entries, groups = b.load_all(pw)
+            self.assertEqual(entries, [])
+            self.assertEqual(groups, ["Travail", "Travail/SSH", "Web"])
+
+            # CRUD complet + notes + TOTP
+            b.add(
+                pw,
+                {
+                    "group": "Web",
+                    "title": "GitHub",
+                    "username": "alice",
+                    "password": "gh-secret-1",
+                    "url": "https://github.com/login",
+                    "notes": "compte principal",
+                    "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                },
+            )
+            entries, _ = b.load_all(pw)
+            self.assertEqual(len(entries), 1)
+            gh = entries[0]
+            self.assertEqual(gh["notes"], "compte principal")
+            self.assertEqual(generate_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", for_time=59), "287082")
+            self.assertEqual(
+                generate_totp("otpauth://totp/Test:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30", for_time=59),
+                "94287082",
+            )
+            self.assertEqual(len(b.totp(pw, gh)), 6)
+
+            # Pièces jointes chiffrées natives
+            att_src = self.troot / "recovery.txt"
+            att_src.write_bytes(b"backup-codes-999")
+            b.import_attachment(pw, gh, att_src)
+            self.assertEqual(b.list_attachments(pw, gh), ["recovery.txt"])
+            att_out = self.troot / "extracted.txt"
+            b.export_attachment(pw, gh, "recovery.txt", att_out)
+            self.assertEqual(att_out.read_bytes(), b"backup-codes-999")
+
+            # Édition préserve les pièces jointes + met à jour mot de passe et notes
+            b.edit(pw, gh, {**gh, "password": "gh-secret-2", "notes": "modifié"})
+            entries, _ = b.load_all(pw)
+            self.assertEqual(entries[0]["password"], "gh-secret-2")
+            self.assertEqual(entries[0]["notes"], "modifié")
+            self.assertEqual(b.list_attachments(pw, entries[0]), ["recovery.txt"])
+
+            b.remove_attachment(pw, entries[0], "recovery.txt")
+            self.assertEqual(b.list_attachments(pw, entries[0]), [])
+
+            # Groupes : création, déplacement d'entrée, déplacement de groupe, suppression
+            b.mkgroup(pw, "Perso/Banque")
+            b.move(pw, entries[0], "Perso/Banque")
+            entries, groups = b.load_all(pw)
+            self.assertEqual(entries[0]["group"], "Perso/Banque")
+
+            new_grp = b.move_group(pw, "Perso/Banque", "Travail")
+            self.assertEqual(new_grp, "Travail/Banque")
+            entries, groups = b.load_all(pw)
+            self.assertEqual(entries[0]["group"], "Travail/Banque")
+            self.assertIn("Travail/Banque", groups)
+
+            # Intégration directe avec le pont IPC Firefox / Zen Browser (zéro KeePass!)
+            sock = self.troot / "pkv_ipc.sock"
+            srv = VaultIPCServer(
+                is_unlocked_fn=lambda: True,
+                get_entries_fn=lambda: entries,
+                socket_path=sock,
+            )
+            srv.start()
+            try:
+                res = send_ipc_request(
+                    {"action": "lookup_by_username", "url": "https://github.com/login", "username": "alice"},
+                    socket_path=sock,
+                )
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["exact"])
+                self.assertEqual(res["credential"]["password"], "gh-secret-2")
+            finally:
+                srv.stop()
+
+            # Suppression d'entrée et de dossier
+            b.remove(pw, entries[0])
+            entries, _ = b.load_all(pw)
+            self.assertEqual(entries, [])
+            b.rmgroup(pw, "Travail")
+            _, groups = b.load_all(pw)
+            self.assertFalse(any(g.startswith("Travail") for g in groups))
+
+            # Vérification fichier clé optionnel sur .pkv
+            kf = self.troot / "my.key"
+            kf.write_bytes(b"super-random-keyfile-bytes")
+            db_kf = self.troot / "with_key.pkv"
+            bk = KeePassBackend(db_kf, kf)
+            bk._pkv_iterations = 20_000
+            bk.create_vault(pw)
+            self.assertEqual(bk.load_all(pw)[0], [])
+            with self.assertRaises(VaultError):
+                KeePassBackend(db_kf, None).load_all(pw)
+
+            # Vérification UI Lock screen pour nouveau .pkv (sans KeePass)
+            fresh_pkv = self.troot / "brand_new.pkv"
+            win = VaultWindow(db=fresh_pkv, keyfile=None, theme_engine=ThemeEngine(dry_run=True), standalone=False, enable_ipc=False)
+            self.addCleanup(win.destroy)
+            self.assertIn("nouveau coffre", win.lbl_db.get_text())
+            self.assertTrue(win.entry_master_confirm.get_visible())
+            self.assertIn("créer", win.btn_unlock.get_label())
+            # Le bouton de migration .kdbx -> .pkv doit être caché sur .pkv (verrouillé OU déverrouillé)
+            self.assertFalse(win.btn_migrate_pkv.get_visible())
+            win._unlock_ok(pw, [], ["Web"])
+            self.assertFalse(win.btn_migrate_pkv.get_visible())
+
+    def test_kdbx_to_pkv_migration_and_contextual_button_visibility(self) -> None:
+        from app.pk_vault import KeePassBackend, VaultError
+
+        fake_kdbx = self.troot / "legacy.kdbx"
+        fake_kdbx.write_bytes(b"\x03\xd9\xa2\x9aFAKEKDBX")
+        dest_pkv = self.troot / "migrated.pkv"
+
+        win = VaultWindow(
+            db=fake_kdbx,
+            keyfile=None,
+            theme_engine=ThemeEngine(dry_run=True),
+            standalone=False,
+            enable_ipc=False,
+        )
+        self.addCleanup(win.destroy)
+        win.show_all()
+
+        # Verrouillé sur .kdbx -> bouton migrer caché
+        self.assertFalse(win.btn_migrate_pkv.get_visible())
+
+        # Déverrouillé sur .kdbx -> bouton migrer VISIBLE
+        sample_entries = [
+            {
+                "group": "Banque",
+                "title": "Compte",
+                "username": "user1",
+                "password": "p1",
+                "url": "https://bank.example",
+                "notes": "note kdbx",
+                "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+            }
+        ]
+        win._unlock_ok("OldMaster!", sample_entries, ["Banque"])
+        self.assertTrue(win.btn_migrate_pkv.get_visible())
+
+        # Migration réelle vers .pkv (avec fichier clé conservé + pièce jointe mockée côté kdbx)
+        src_kf = self.troot / "existing_keepass.key"
+        src_kf.write_bytes(b"keepass-keyfile-secret-bytes")
+        win.backend.keyfile = src_kf
+        win.backend._pkv_iterations = 20_000
+        win.backend.binary = "/usr/bin/fake-keepassxc-cli"
+
+        def _fake_export(_pw, _e, name, out_path):
+            Path(out_path).write_bytes(b"secret-pdf-bytes")
+
+        with mock.patch.object(win.backend, "list_attachments", return_value=["rib.pdf"]), \
+             mock.patch.object(win.backend, "export_attachment", side_effect=_fake_export):
+            n_e, n_g, n_a = win.backend.migrate_kdbx_to_pkv(
+                src_password="OldMaster!",
+                dest_pkv=dest_pkv,
+                dest_password="NewMaster!",
+                dest_keyfile=src_kf,
+                cached_entries=sample_entries,
+                cached_groups=["Banque"],
+            )
+        self.assertEqual((n_e, n_g, n_a), (1, 1, 1))
+
+        # Ouverture du .pkv migré SANS keepassxc-cli (refusé sans clé, OK avec la même clé)
+        with mock.patch("app.pk_vault.shutil.which", return_value=None):
+            with self.assertRaises(VaultError):
+                KeePassBackend(dest_pkv, None).load_all("NewMaster!")
+            nb = KeePassBackend(dest_pkv, src_kf)
+            entries, groups = nb.load_all("NewMaster!")
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["password"], "p1")
+            self.assertEqual(entries[0]["notes"], "note kdbx")
+            self.assertEqual(groups, ["Banque"])
+            self.assertEqual(nb.list_attachments("NewMaster!", entries[0]), ["rib.pdf"])
+            # Refus de migrer un coffre déjà en .pkv
+            with self.assertRaises(VaultError):
+                nb.migrate_kdbx_to_pkv("NewMaster!", self.troot / "again.pkv")
+
+        # Bascule vers le .pkv -> bouton migrer DISPARAÎT
+        win.backend.db = dest_pkv
+        win._unlock_ok("NewMaster!", entries, groups)
+        self.assertFalse(win.btn_migrate_pkv.get_visible())
+
+        # Verrouillage -> toujours caché
+        win.lock()
+        self.assertFalse(win.btn_migrate_pkv.get_visible())
+
+    def test_vault_authenticated_loopback_http_bridge_security(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        sock = self.troot / "http_test.sock"
+        tok = "a" * 64
+        entries = [
+            {"group": "Web", "title": "Chess", "username": "gm_alice", "password": "e4_e5_secret", "url": "https://www.chess.com/login"}
+        ]
+        srv = VaultIPCServer(
+            is_unlocked_fn=lambda: True,
+            get_entries_fn=lambda: entries,
+            socket_path=sock,
+            http_port=0,
+            http_token=tok,
+        )
+        self.assertTrue(srv.start())
+        self.addCleanup(srv.stop)
+        self.assertIsNotNone(srv.http_port)
+
+        url = f"http://127.0.0.1:{srv.http_port}/rpc"
+        body = json.dumps({"action": "lookup_by_username", "url": "https://www.chess.com/login", "username": "gm_alice"}).encode()
+
+        # 1. Sans jeton -> 403
+        with self.assertRaises(urllib.error.HTTPError) as ctx1:
+            urllib.request.urlopen(urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}))
+        self.assertEqual(ctx1.exception.code, 403)
+
+        # 2. Avec Origin web -> 403
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    url,
+                    data=body,
+                    headers={"Content-Type": "application/json", "X-PK-Vault-Token": tok, "Origin": "https://evil.example"},
+                )
+            )
+        self.assertEqual(ctx2.exception.code, 403)
+
+        # 3. Avec jeton 256-bit valide -> 200 + mot de passe exact
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "X-PK-Vault-Token": tok})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            resp = json.loads(r.read().decode())
+        self.assertTrue(resp["ok"])
+        self.assertTrue(resp["exact"])
+        self.assertEqual(resp["credential"]["password"], "e4_e5_secret")
+
+    def test_top_bar_geometric_center_clock_and_wallpaper_render(self) -> None:
+        import importlib.util
+
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_test", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+
+        te = ThemeEngine(dry_run=True)
+        bar = bar_mod.RetractableTopBar(te=te, standalone=False)
+        self.addCleanup(bar.destroy)
+        if getattr(bar, "_timer_id", 0):
+            from gi.repository import GLib
+            GLib.source_remove(bar._timer_id)
+            bar._timer_id = 0
+        self.assertIsNotNone(bar.inner.get_center_widget(), "L'horloge de la barre supérieure doit utiliser set_center_widget()")
+        # Vérifier l'absence de raccourcis d'apps en haut à gauche (uniquement bureaux 1..5)
+        all_labels: list[str] = []
+        def _collect_labels(w: Gtk.Widget) -> None:
+            if isinstance(w, Gtk.Button) and w.get_label():
+                all_labels.append(w.get_label())
+            if isinstance(w, Gtk.Container):
+                for ch in w.get_children():
+                    _collect_labels(ch)
+        _collect_labels(bar.inner)
+        for removed in ("◈ HUD", "❖ HUB", "FICHIERS", "ZEN", "VAULT"):
+            self.assertNotIn(removed, all_labels)
+
+        # Vérifier la fenêtre Paramètres Ubuntu-grade + aides écrans/son
+        set_spec = importlib.util.spec_from_file_location(
+            "pk_settings_test", str(REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py")
+        )
+        assert set_spec and set_spec.loader
+        set_mod = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(set_mod)
+        swin = set_mod.SettingsWindow(theme_engine=te, standalone=False, initial_page="sound")
+        self.addCleanup(swin.destroy)
+        swin.show_all()
+        smw, _snw = swin.get_preferred_width()
+        self.assertLessEqual(smw, 780)
+        self.assertEqual(swin.stack.get_visible_child_name(), "sound")
+
+        from app.pk_sysutils import apply_display_config, save_audio_settings, get_audio_settings
+        ok_d, _msg_d = apply_display_config("mirror", "eDP-1", "HDMI-A-1", cfg_path=self.troot / "mons.json")
+        self.assertTrue(ok_d)
+        acfg = save_audio_settings(overamplification=True, balance=-0.3, cfg_path=self.troot / "aud.json")
+        self.assertTrue(acfg["overamplification"])
+        self.assertAlmostEqual(get_audio_settings(cfg_path=self.troot / "aud.json")["balance"], -0.3)
+
+        wall_spec = importlib.util.spec_from_file_location(
+            "pk_wall_test", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py")
+        )
+        assert wall_spec and wall_spec.loader
+        wall_mod = importlib.util.module_from_spec(wall_spec)
+        wall_spec.loader.exec_module(wall_mod)
+        out_png = self.troot / "wall_test.png"
+        wall_mod.render_wallpaper(out_png, mode="wireframe", width=640, height=360)
+        self.assertTrue(out_png.is_file() and out_png.stat().st_size > 200)
+
+    def test_dedicated_notification_banner_ipc_and_center(self) -> None:
+        import importlib.util
+        import stat
+        from app.pk_sysutils import get_dnd_state, toggle_dnd
+
+        nspec = importlib.util.spec_from_file_location(
+            "pk_notify_test", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py")
+        )
+        assert nspec and nspec.loader
+        nmod = importlib.util.module_from_spec(nspec)
+        nspec.loader.exec_module(nmod)
+
+        state_file = self.troot / "notify_state.json"
+        sock_file = self.troot / "notify_test.sock"
+
+        store = nmod.NotificationStore(max_visible=3, max_history=20, state_path=state_file, persist=True)
+        n1, show1 = store.push("Mise à jour", "Composants prêts", app_name="Store", urgency="normal", timeout_ms=4000)
+        self.assertTrue(show1)
+        self.assertEqual(n1["id"], 1)
+
+        # Remplacement en place via replaces_id
+        n1_upd, show1_upd = store.push("Mise à jour 100%", "Terminé", app_name="Store", replaces_id=1)
+        self.assertTrue(show1_upd)
+        self.assertEqual(n1_upd["id"], 1)
+        self.assertEqual(len(store.history_items()), 1)
+
+        # Plafond max_visible = 3 sur les bandeaux actifs (l'historique conserve tout)
+        for i in range(4):
+            store.push(f"Alerte {i}", f"Détail {i}", urgency="low")
+        self.assertEqual(len(store.active_items()), 3)
+        self.assertEqual(len(store.history_items()), 5)
+
+        # Mode Ne Pas Déranger : normal/low masqués en bannière mais conservés dans l'historique, critical toujours visible
+        store.dismiss_all()
+        self.assertTrue(store.set_dnd(True))
+        _, show_low = store.push("Info discrète", "Silencieuse", urgency="low")
+        _, show_crit = store.push("Batterie 3%", "Branche le chargeur", urgency="critical")
+        self.assertFalse(show_low)
+        self.assertTrue(show_crit)
+        self.assertEqual(len(store.active_items()), 1)
+        self.assertEqual(store.active_items()[0]["urgency"], "critical")
+
+        # Serveur IPC propriétaire-uniquement + intégration pk_sysutils.get_dnd_state / toggle_dnd
+        srv = nmod.NotifyIPCServer(store, socket_path=sock_file)
+        self.assertTrue(srv.start())
+        self.addCleanup(srv.stop)
+        self.assertEqual(stat.S_IMODE(sock_file.stat().st_mode), 0o600)
+
+        with mock.patch.dict(os.environ, {"PROJECT_K_NOTIFY_SOCK": str(sock_file)}):
+            self.assertTrue(get_dnd_state())
+            self.assertFalse(toggle_dnd())
+            self.assertFalse(get_dnd_state())
+
+            res = nmod.send_notify_ipc(
+                {"action": "notify", "summary": "USB Synced", "body": "0 diff", "app_name": "Project_K", "urgency": "normal"},
+                socket_path=sock_file,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["shown"])
+            st = nmod.send_notify_ipc({"action": "status"}, socket_path=sock_file)
+            self.assertGreaterEqual(st["history_count"], 8)
+
+        # Persistance sur disque
+        reloaded = nmod.NotificationStore(state_path=state_file, persist=True)
+        self.assertFalse(reloaded.dnd)
+        self.assertEqual(reloaded.status()["history_count"], st["history_count"])
+
+        # Fenêtres GTK dédiées (bannière + centre) synchronisées à ThemeEngine
+        te = ThemeEngine(dry_run=True)
+        bwin = nmod.NotificationBannerWindow(store, theme_engine=te, exit_when_empty=False)
+        self.addCleanup(bwin.destroy)
+        cwin = nmod.NotificationCenterWindow(store, theme_engine=te, standalone=False)
+        self.addCleanup(cwin.destroy)
+        self.assertTrue(bwin.get_visible())
+        cwin.refresh()
+        self.assertIn("NOTIFICATIONS", cwin.lbl_title.get_text())
+        store.dismiss_all()
+        bwin.sync_from_store()
+        self.assertFalse(bwin.get_visible())
+
+    def test_cyberpunk_ai_agent_os_tools_and_window_switcher(self) -> None:
+        import importlib.util
+        import urllib.request
+        from app.storage_engine import StorageEngine
+
+        te = ThemeEngine(dry_run=True)
+        se = StorageEngine(config_path=te.config_path)
+        ag = ProjectKAIAgent(te, se)
+
+        # 1. Écriture de fichier, copie/collage et presse-papier (mocké)
+        note_p = self.troot / "comp" / "cyber_note.md"
+        note_p.parent.mkdir(parents=True, exist_ok=True)
+        wr = ag.execute_tool("write_file", {"path": str(note_p), "content": "edgerunner ok\n"})
+        self.assertTrue(wr["ok"])
+        self.assertEqual(note_p.read_text(encoding="utf-8"), "edgerunner ok\n")
+
+        dest_dir = self.troot / "copie_dir"
+        cp = ag.execute_tool("copy_file", {"src": str(note_p), "dest": str(dest_dir)})
+        self.assertTrue(cp["ok"])
+        self.assertTrue((dest_dir / "cyber_note.md").is_file())
+
+        with mock.patch("app.ai_agent.subprocess.run", return_value=subprocess.CompletedProcess(["wl-copy"], 0)):
+            with mock.patch("app.ai_agent.shutil.which", side_effect=lambda x: "/usr/bin/wl-copy" if x == "wl-copy" else None):
+                with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}):
+                    clip_res = ag.execute_tool("clipboard_copy", {"text": "netrunner"})
+                    self.assertTrue(clip_res["ok"])
+
+        # 2. Vérification clé Google AI Studio & process_chat avec [PK_ACTION]
+        fake_resp = mock.MagicMock()
+        fake_resp.read.return_value = json.dumps({"displayName": "Gemini 2.5 Flash"}).encode("utf-8")
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_resp):
+            ok_k, msg_k = ProjectKAIAgent.verify_gemini_key("AIza-fake-test-key", model="gemini-2.5-flash")
+            self.assertTrue(ok_k)
+            self.assertIn("Gemini 2.5 Flash", msg_k)
+
+        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="AIza-fake-test-key")
+        fake_chat_resp = mock.MagicMock()
+        fake_chat_resp.read.return_value = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": 'Fichier mis à jour.\n[PK_ACTION:{"tool":"write_file","params":{"path":"'
+                                    + str(note_p)
+                                    + '","content":"maj gemini\\n"}}]'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        ).encode("utf-8")
+        fake_chat_resp.__enter__.return_value = fake_chat_resp
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_chat_resp):
+            chat_res = ag.process_chat("Mets à jour cyber_note.md", history=[{"role": "user", "text": "salut"}])
+            self.assertTrue(chat_res["ok"])
+            self.assertEqual(note_p.read_text(encoding="utf-8"), "maj gemini\n")
+
+        # 3. Sélecteur de fenêtres pk-switch (Super = bureau actuel, Super+Tab = tous bureaux)
+        sw_spec = importlib.util.spec_from_file_location(
+            "pk_switch_test", str(REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py")
+        )
+        assert sw_spec and sw_spec.loader
+        sw_mod = importlib.util.module_from_spec(sw_spec)
+        sw_spec.loader.exec_module(sw_mod)
+
+        fake_clients = [
+            {"address": "0x1", "title": "Terminal", "class": "kitty", "workspace": {"id": 1, "name": "1"}, "focusHistoryID": 0, "mapped": True},
+            {"address": "0x2", "title": "Zen Browser", "class": "zen", "workspace": {"id": 3, "name": "3"}, "focusHistoryID": 1, "mapped": True},
+            {"address": "0x3", "title": "Notes", "class": "pk_notes.py", "workspace": {"id": 1, "name": "1"}, "focusHistoryID": 2, "mapped": True},
+        ]
+        _, ws_only = sw_mod.collect_switch_clients(fake_clients, active_ws_id=1, scope="workspace")
+        _, all_ws = sw_mod.collect_switch_clients(fake_clients, active_ws_id=1, scope="all")
+        self.assertEqual([w["title"] for w in ws_only], ["Terminal", "Notes"])
+        self.assertEqual([w["title"] for w in all_ws], ["Terminal", "Zen Browser", "Notes"])
+
+        self.assertEqual(sw_mod.step_index(0, 3, 1), 1)
+        self.assertEqual(sw_mod.step_index(0, 3, -1), 2)
+        with tempfile.TemporaryDirectory() as tmp_sock_dir:
+            import threading
+            sock_path = Path(tmp_sock_dir) / "switch.sock"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(2)
+            recvd: list[bytes] = []
+
+            def _srv() -> None:
+                conn, _ = srv.accept()
+                with conn:
+                    recvd.append(conn.recv(64))
+                    conn.sendall(b"ok\n")
+
+            t_srv = threading.Thread(target=_srv, daemon=True)
+            t_srv.start()
+            try:
+                ok_ipc = sw_mod.send_switch_ipc("next", socket_path=sock_path)
+                self.assertTrue(ok_ipc)
+                t_srv.join(timeout=1.0)
+                self.assertEqual(recvd, [b"next\n"])
+            finally:
+                srv.close()
+        bar_spec = importlib.util.spec_from_file_location("pk_bar_test", REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+        self.assertEqual(bar_mod.parse_hypr_ws_event("workspacev2>>3,work"), 3)
+        self.assertEqual(bar_mod.parse_hypr_ws_event("workspace>>2"), 2)
+        self.assertIsNone(bar_mod.parse_hypr_ws_event("openwindow>>0x1,1,kitty,term"))
+        with mock.patch.object(sw_mod, "_hypr_dispatch", return_value=True) as m_disp:
+            ok_focus = sw_mod.focus_window_entry(all_ws[1], active_ws_id=1)
+            self.assertTrue(ok_focus)
+            dispatched = m_disp.call_args.args[0]
+            self.assertIn("dispatch workspace 3", dispatched)
+            self.assertIn("dispatch focuswindow address:0x2", dispatched)
+            self.assertIn("dispatch alterzorder top,address:0x2", dispatched)
+
+        self.assertEqual(sw_mod._to_hypr_lua_dispatch("dispatch workspace 3"), "dispatch hl.dsp.focus({ workspace = 3 })")
+        self.assertEqual(
+            sw_mod._to_hypr_lua_dispatch("dispatch focuswindow address:0x2"),
+            'dispatch hl.dsp.focus({ window = "address:0x2" })',
+        )
+        self.assertEqual(
+            sw_mod._to_hypr_lua_dispatch("dispatch alterzorder top,address:0x2"),
+            'dispatch hl.dsp.window.alter_zorder({ mode = "top", window = "address:0x2" })',
+        )
+        self.assertEqual(sw_mod._to_hypr_lua_dispatch("dispatch bringactivetotop"), "dispatch hl.dsp.window.bring_to_top()")
+        with tempfile.TemporaryDirectory() as tmp_hypr_dir:
+            hypr_sock = Path(tmp_hypr_dir) / ".socket.sock"
+            hsrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            hsrv.bind(str(hypr_sock))
+            hsrv.listen(5)
+            seen_cmds: list[str] = []
+
+            def _hsrv() -> None:
+                for _ in range(3):
+                    conn, _ = hsrv.accept()
+                    with conn:
+                        msg = conn.recv(4096).decode("utf-8", errors="ignore")
+                        seen_cmds.append(msg)
+                        if msg.startswith("[[BATCH]]") or "focuswindow" in msg:
+                            conn.sendall(b"error: 3 dispatch in lua expects hl.dispatch\n")
+                        else:
+                            conn.sendall(b"ok\n")
+
+            th = threading.Thread(target=_hsrv, daemon=True)
+            th.start()
+            try:
+                with mock.patch.object(sw_mod, "_hypr_socket_path", return_value=hypr_sock):
+                    ok_fb = sw_mod._hypr_dispatch(
+                        ["dispatch focuswindow address:0x2", "dispatch bringactivetotop"]
+                    )
+                    self.assertTrue(ok_fb)
+                th.join(timeout=1.0)
+                self.assertTrue(any("hl.dsp.focus" in s for s in seen_cmds), seen_cmds)
+                self.assertTrue(any("hl.dsp.window.bring_to_top()" in s for s in seen_cmds), seen_cmds)
+            finally:
+                hsrv.close()
+
+        from app.pk_agent import AgentWindow
+
+        ag_win = AgentWindow(theme_engine=te, storage_engine=se, ai_agent=ag, standalone=False)
+        self.addCleanup(ag_win.destroy)
+        self.assertEqual(ag_win.view_stack.get_visible_child_name(), "chat")
+        ag_win.open_connect_dialog()
+        self.assertEqual(ag_win.view_stack.get_visible_child_name(), "connect")
+        ag_win._toggle_connect_view()
+        self.assertEqual(ag_win.view_stack.get_visible_child_name(), "chat")
+
+        # 4. Détection matérielle universelle unique (pk-hw.py) & provider compte Google (`agy`)
+        hw_spec = importlib.util.spec_from_file_location("pk_hw_test", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
+        assert hw_spec and hw_spec.loader
+        hw_mod = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(hw_mod)
+        with tempfile.TemporaryDirectory() as hw_dir:
+            hp = Path(hw_dir)
+            tp_in = hp / "input" / "event6" / "device"
+            tp_in.mkdir(parents=True)
+            (tp_in / "name").write_text("ASUP1411:00 093A:200B Touchpad\n", encoding="utf-8")
+            det = hw_mod.detect_hardware(sys_input_root=hp / "input", dmi_root=hp, hypr_mice=[])
+            self.assertEqual(det["touchpad_slugs"], ["asup1411:00-093a:200b-touchpad"])
+            prof_p = hp / "hw_profile.json"
+            hw_mod._save_profile(prof_p, det)
+            toggled = hw_mod.set_touchpad_enabled(None, profile_path=prof_p, dry_run=True)
+            self.assertFalse(toggled["enabled"])
+
+        ag.set_provider("agy", model="gemini-4-carbon-medium")
+        with mock.patch.object(ag, "_query_agy_cli", return_value=(True, "ok google account [PK_ACTION:{\"tool\":\"get_status\",\"params\":{}}]")):
+            agy_res = ag.process_chat("Donne mon statut OS", history=[])
+            self.assertTrue(agy_res["ok"])
+            self.assertIn("[get_status]", agy_res["reply"])
+
+        # 5. Super+Tab hold lock & release-commit (pk-switch.py)
+        self.assertIs(sw_mod.parse_hypr_bool("true\n"), True)
+        self.assertIs(sw_mod.parse_hypr_bool("false"), False)
+        self.assertIsNone(sw_mod.parse_hypr_bool("error: 3"))
+
+        with tempfile.TemporaryDirectory() as tmp_rel:
+            import threading
+            rel_dir = Path(tmp_rel)
+            ts_path = rel_dir / "switch.last_release_ts"
+            sw_mod._record_release_ts(ts_path)
+            self.assertTrue(sw_mod._recent_super_tab_release(0.5, ts_path))
+
+            hypr_repl_sock = rel_dir / ".hypr.sock"
+            hs = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            hs.bind(str(hypr_repl_sock))
+            hs.listen(4)
+
+            def _repl_srv() -> None:
+                for val in (b"true", b"false"):
+                    c_s, _ = hs.accept()
+                    with c_s:
+                        _ = c_s.recv(512)
+                        c_s.sendall(val)
+
+            t_r = threading.Thread(target=_repl_srv, daemon=True)
+            t_r.start()
+            try:
+                self.assertIs(sw_mod.is_modifier_held("all", sock_path=hypr_repl_sock), True)
+                self.assertIs(sw_mod.is_modifier_held("all", sock_path=hypr_repl_sock), False)
+                t_r.join(timeout=1.0)
+            finally:
+                hs.close()
+
+            sw_sock = rel_dir / "switch.sock"
+            ss = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ss.bind(str(sw_sock))
+            ss.listen(2)
+            cmds_seen: list[bytes] = []
+
+            def _sw_accept() -> None:
+                conn, _ = ss.accept()
+                with conn:
+                    cmds_seen.append(conn.recv(64))
+                    conn.sendall(b"OK\n")
+
+            tsw = threading.Thread(target=_sw_accept, daemon=True)
+            tsw.start()
+            try:
+                with mock.patch.dict(os.environ, {"PROJECT_K_SWITCH_SOCK": str(sw_sock), "XDG_RUNTIME_DIR": str(rel_dir)}):
+                    self.assertEqual(sw_mod.main(["--super-release"]), 0)
+                    tsw.join(timeout=1.0)
+                    self.assertEqual(cmds_seen, [b"super_release\n"])
+                    # Sans overlay actif mais dans la fenêtre de grâce post-relâchement, ne rouvre pas la grille bureau
+                    sw_sock.unlink(missing_ok=True)
+                    (rel_dir / "project_k").mkdir(parents=True, exist_ok=True)
+                    sw_mod._record_release_ts(rel_dir / "project_k" / "switch.last_release_ts")
+                    with mock.patch.object(sw_mod, "launch_switcher_ui", return_value=99) as m_ui:
+                        self.assertEqual(sw_mod.main(["--super-release"]), 0)
+                        m_ui.assert_not_called()
+            finally:
+                ss.close()
+
+        # 6. Agent IA : réponse hors-ligne propre, contrôle fenêtres (`ferme zen`), thème cosmic, et barre OAuth démasquée
+        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="")
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
+            offline = ag.process_chat("Explique brièvement", history=[])
+            self.assertNotIn("Tu es l'Agent IA central", offline["reply"])
+
+        fake_win_list = [
+            {"address": "0xzen1", "title": "Zen Browser", "class": "zen", "initialClass": "zen", "ws_id": 1, "focus_hist": 0}
+        ]
+        with mock.patch("app.ai_agent._list_open_windows", return_value=fake_win_list), \
+             mock.patch("app.ai_agent._hypr_dispatch_lua", return_value=True) as m_close:
+            res_close = ag.process_chat("ferme zen", history=[])
+            self.assertTrue(res_close["ok"])
+            m_close.assert_called_once()
+            self.assertIn("address:0xzen1", m_close.call_args.args[0][0])
+
+        res_th = ag.process_chat("passe en thème cosmic", history=[])
+        self.assertTrue(res_th["ok"])
+        self.assertEqual(te.get_active_theme()["id"], "cosmic-telemetry")
+
+        ag_win.open_connect_dialog()
+        ag_win._agy_code_row.set_no_show_all(False)
+        ag_win._agy_code_row.show_all()
+        self.assertFalse(ag_win._agy_code_row.get_no_show_all())
+        self.assertTrue(ag_win._agy_code_row.get_visible())
+
+        # 7. Finder IA : découverte AUR/GitHub (LiMusic), récupération IA post-échec, et touche Entrée
+        import app.pk_store as pk_store_mod
+
+        fake_aur_json = {
+            "results": [
+                {"Name": "limusic-bin", "Description": "Native desktop YouTube Music client", "NumVotes": 42, "URL": "https://github.com/SimoHypers/limusic"}
+            ]
+        }
+        fake_gh_search = {"items": [{"full_name": "SimoHypers/limusic", "name": "limusic", "stargazers_count": 2500, "html_url": "https://github.com/SimoHypers/limusic", "description": "YouTube Music client"}]}
+        fake_gh_rel = {"assets": [{"name": "limusic-x86_64.AppImage", "browser_download_url": "https://example.org/limusic.AppImage"}]}
+
+        def _fake_get_json(url: str, timeout: float = 4.0):
+            if "aur.archlinux.org" in url:
+                return fake_aur_json
+            if "api.github.com/search" in url:
+                return fake_gh_search
+            if "releases/latest" in url:
+                return fake_gh_rel
+            return {}
+
+        with mock.patch.object(pk_store_mod, "_http_get_json", side_effect=_fake_get_json):
+            aur_hits = pk_store_mod._search_aur_rpc("limusic")
+            gh_hits = pk_store_mod._search_github_releases("limusic")
+            self.assertEqual(aur_hits[0]["aur"], "limusic-bin")
+            self.assertEqual(gh_hits[0]["appimage_url"], "https://example.org/limusic.AppImage")
+            merged_li = pk_store_mod._merge_app_items([], aur_hits + gh_hits)
+            self.assertEqual(len(merged_li), 1)
+            bk_no_yay = {"pacman": True, "yay": False, "paru": False, "apt": False, "dnf": False, "flatpak": True, "snap": False, "primary": "pacman"}
+            li_methods = pk_store_mod.get_install_methods(merged_li[0], bk_no_yay)
+            li_ids = [m["id"] for m in li_methods]
+            self.assertIn("aur_makepkg", li_ids)
+            self.assertIn("appimage", li_ids)
+
+        rec_res = pk_store_mod.recover_install_methods_with_ai("steam", ["sudo", "pacman", "-S", "steam"], "target not found", {"pacman": True, "yay": False, "paru": False, "apt": False, "dnf": False, "flatpak": True, "snap": False, "primary": "pacman"}, use_network_ai=False)
+        self.assertTrue(rec_res["recovered"])
+        self.assertTrue(any(it.get("flatpak") == "com.valvesoftware.Steam" for it in rec_res["items"]))
+
+        swin = pk_store_mod.StoreWindow(theme_engine=te, standalone=False)
+        self.addCleanup(swin.destroy)
+        swin.entry_q.set_text("blender")
+        with mock.patch.object(swin, "_run_search") as m_search:
+            ev_enter = mock.MagicMock()
+            ev_enter.keyval = Gdk.KEY_Return
+            ev_enter.state = 0
+            self.assertTrue(swin._on_base_key_press(swin, ev_enter))
+            m_search.assert_called_once_with("blender")
+
+        with mock.patch.object(pk_store_mod.shutil, "which", return_value="/usr/bin/flatpak"), \
+             mock.patch.object(pk_store_mod.subprocess, "run") as m_fp_run:
+            m_fp_run.return_value = mock.MagicMock(returncode=0, stdout="flathub\n")
+            pre_fp = swin._preflight_install_cmd(["flatpak", "install", "-y", "flathub", "com.valvesoftware.Steam"])
+            self.assertEqual(
+                pre_fp,
+                ["flatpak", "install", "--user", "--noninteractive", "-y", "flathub", "com.valvesoftware.Steam"],
+            )
+
+        # 8. Fond d'écran Cosmic Telemetry + détection résolution exacte (anti-rognage)
+        wall_spec = importlib.util.spec_from_file_location("pk_wall_cosmic", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py"))
+        assert wall_spec and wall_spec.loader
+        wall_mod = importlib.util.module_from_spec(wall_spec)
+        wall_spec.loader.exec_module(wall_mod)
+        cosmic_png = self.troot / "cosmic_wall.png"
+        wall_mod.render_wallpaper(cosmic_png, mode="cosmic", width=1440, height=900)
+        self.assertTrue(cosmic_png.is_file() and cosmic_png.stat().st_size > 500)
+        import struct
+        png_hdr = cosmic_png.read_bytes()[:24]
+        self.assertEqual(struct.unpack(">II", png_hdr[16:24]), (1440, 900))
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "", "WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ""}), \
+             mock.patch.object(wall_mod.shutil, "which", return_value="/usr/bin/hyprctl"), \
+             mock.patch.object(wall_mod.subprocess, "run", return_value=mock.MagicMock(returncode=0, stdout='[{"width":1440,"height":900,"focused":true,"transform":0}]')):
+            self.assertEqual(wall_mod.detect_monitor_resolution(), (1440, 900))
+
+        # 9. Modèles dynamiques IA, filtre agy, sélecteur HUD sans ComboBox, et module vocal
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "0"}), \
+             mock.patch.object(ag, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+             mock.patch("app.ai_agent.subprocess.run", return_value=mock.MagicMock(
+                 returncode=0,
+                 stdout="Fetching available models...\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n",
+                 stderr="",
+             )):
+            agy_models = ag.list_available_models("agy")
+            self.assertEqual([m["id"] for m in agy_models], ["gemini-4-carbon-medium", "claude-sonnet-5-5-medium"])
+
+        self.assertEqual([m["id"] for m in ag.list_available_models("gemini")][:2], ["gemini-2.5-flash", "gemini-2.5-pro"])
+        with mock.patch.object(ag, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+             mock.patch("app.ai_agent.subprocess.run") as m_agy_sub:
+            m_agy_sub.return_value = mock.MagicMock(returncode=0, stdout="OK_NO_INVALID_MODEL", stderr="")
+            ok_q, txt_q = ag._query_agy_cli("salut", model="gemini-2.5-flash")
+            self.assertTrue(ok_q and txt_q == "OK_NO_INVALID_MODEL")
+            called_cmd = m_agy_sub.call_args.args[0]
+            self.assertNotIn("--model", called_cmd)
+            self.assertIn("--disable-slash-commands", called_cmd)
+
+            m_agy_sub.reset_mock()
+            m_agy_sub.side_effect = [
+                mock.MagicMock(returncode=1, stdout="", stderr="error: invalid model selection"),
+                mock.MagicMock(returncode=0, stdout="RETRY_OK", stderr=""),
+            ]
+            ok_r, txt_r = ag._query_agy_cli("salut", model="claude-sonnet-5-5-medium")
+            self.assertTrue(ok_r and txt_r == "RETRY_OK")
+            self.assertEqual(m_agy_sub.call_count, 2)
+
+        self.assertFalse(hasattr(ag_win, "combo_quick_model"))
+        self.assertIsNotNone(ag_win.btn_voice)
+        ag_win.open_models_dialog("agy")
+        self.assertEqual(ag_win.view_stack.get_visible_child_name(), "models")
+        ag_win.select_model("agy", "claude-sonnet-5-5-medium")
+        self.assertEqual(ag.get_ai_config()["provider"], "agy")
+        self.assertEqual(ag.get_ai_config()["model"], "claude-sonnet-5-5-medium")
+        self.assertEqual(ag_win.view_stack.get_visible_child_name(), "chat")
+
+        # Vérifie que _launch_agy_login n'est pas bloqué si la ligne prompt OAuth n'a pas de \n final
+        import threading
+        import app.pk_agent as pk_agent_mod
+        rfd, wfd = os.pipe()
+        rfile = os.fdopen(rfd, "r", encoding="utf-8")
+        os.write(wfd, b"  https://accounts.google.com/o/oauth2/auth?state=xyz\nPaste authorization code: ")
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = rfile
+        fake_proc.stdin = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        opened_urls: list[str] = []
+        done_ev = threading.Event()
+        ag_win.open_connect_dialog(0)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "0"}), \
+             mock.patch.object(pk_agent_mod.ProjectKAIAgent, "find_agy_bin", return_value="/usr/local/bin/agy"), \
+             mock.patch.object(pk_agent_mod.subprocess, "Popen", return_value=fake_proc), \
+             mock.patch.object(pk_agent_mod, "open_browser_url", side_effect=lambda u: (opened_urls.append(u), done_ev.set(), True)[2]), \
+             mock.patch.object(pk_agent_mod.GLib, "idle_add", side_effect=lambda fn, *a: (fn(*a), 0)[1]):
+            ag_win._btn_g_login.clicked()
+            self.assertTrue(done_ev.wait(timeout=1.5), "OAuth readline deadlocked before opening URL")
+            self.assertEqual(opened_urls, ["https://accounts.google.com/o/oauth2/auth?state=xyz"])
+        try:
+            rfile.close()
+        except Exception:
+            pass
+        try:
+            os.close(wfd)
+        except Exception:
+            pass
+
+        # Tests pk_voice.py (RMS, header WAV RIFF, TTS sanitize, cascade transcribe_audio)
+        import io
+        import wave
+        import app.pk_voice as pk_voice_mod
+
+        self.assertEqual(pk_voice_mod.compute_pcm16_rms(b"\x00\x00" * 50), 0.0)
+        loud_pcm = struct.pack("<h", 16384) * 50
+        self.assertGreater(pk_voice_mod.compute_pcm16_rms(loud_pcm), 0.4)
+        buf_w = io.BytesIO()
+        with wave.open(buf_w, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(loud_pcm)
+        self.assertEqual(pk_voice_mod.strip_wav_header(buf_w.getvalue()), loud_pcm)
+        cleaned_tts = pk_voice_mod.clean_text_for_tts("◈ Résultat **OK** https://example.org [PK_ACTION:{\"tool\":\"a\"}]")
+        self.assertIn("Résultat", cleaned_tts)
+        self.assertNotIn("https://", cleaned_tts)
+
+        wav_tmp = self.troot / "sample_voice.wav"
+        wav_tmp.write_bytes(buf_w.getvalue())
+        with mock.patch.object(pk_voice_mod, "_transcribe_vosk", return_value="ferme zen"):
+            ok_v, txt_v, eng_v = pk_voice_mod.transcribe_audio(wav_tmp, ai_agent=ag)
+            self.assertTrue(ok_v)
+            self.assertEqual((txt_v, eng_v), ("ferme zen", "vosk"))
+        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="AIza-fake")
+        with mock.patch.object(pk_voice_mod, "_transcribe_vosk", return_value=None), \
+             mock.patch.object(pk_voice_mod, "_transcribe_whisper", return_value=None), \
+             mock.patch.object(pk_voice_mod, "_transcribe_gemini", return_value=(True, "ouvre perf")):
+            ok_g, txt_g, eng_g = pk_voice_mod.transcribe_audio(wav_tmp, ai_agent=ag)
+            self.assertTrue(ok_g)
+            self.assertEqual((txt_g, eng_g), ("ouvre perf", "gemini"))
+
+    def test_cyber_overhaul_widgets_themes_workspaces_power_voice_store(self) -> None:
+        import importlib.util
+        import json
+        import os
+        from unittest import mock
+
+        # 1. CyberWidgets (CyberSwitch, SegmentedSlider, TacticalCalendar, SecondBrainCanvas)
+        import app.pk_widgets as pkw
+
+        sw = pkw.CyberSwitch(active=False)
+        toggled_vals = []
+        sw.connect_toggled(lambda _w, *_a: toggled_vals.append(sw.get_active()))
+        sw.set_active(True)
+        self.assertTrue(sw.get_active())
+        self.assertEqual(toggled_vals, [True])
+
+        sl = pkw.SegmentedSlider(min_val=0, max_val=100, step=5, value=25)
+        changed_vals = []
+        sl.connect_changed(lambda _w, *_a: changed_vals.append(sl.get_value()))
+        sl.set_range(0, 150)
+        sl.set_value(120, emit=True)
+        self.assertEqual(sl.get_value(), 120.0)
+        self.assertEqual(changed_vals, [120.0])
+
+        cal = pkw.TacticalCalendar()
+        cal.select_month(11, 2026)
+        cal.select_day(19)
+        cal.mark_day(25)
+        self.assertEqual(cal.get_date(), (2026, 11, 19))
+        cal.clear_marks()
+
+        sb = pkw.SecondBrainCanvas()
+        sb.set_theme_colors("#00f0ff", "#ff4b2b")
+        sb.set_working(True, active_node="AGENT", status="TEST")
+        sb.set_working(False)
+
+        # 2. ThemeEngine : monochrome+accent, topbar fine, scrollbar furtive, hyprlock opaque
+        from app.theme_engine import ThemeEngine
+
+        exp_root = self.troot / "exp_overhaul"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_overhaul.json",
+            themes_dir=REPO_ROOT / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.set_accent_color("#ff4b2b", secondary="#00f0ff")
+        self.assertEqual(te.get_accent_color().lower(), "#ff4b2b")
+        css = te.build_gtk_css()
+        self.assertIn("min-height: 24px;", css)
+        self.assertIn("scrollbar", css)
+        lock_conf = (exp_root / "overlay-os" / "lock" / "hyprlock-colors.conf").read_text(encoding="utf-8")
+        self.assertRegex(lock_conf, r"\$pk_bg\s*=\s*rgb\(")
+        self.assertRegex(lock_conf, r"\$pk_panel\s*=\s*rgb\(")
+        kitty_conf = (exp_root / "overlay-os" / "kitty" / "kitty.conf").read_text(encoding="utf-8")
+        self.assertIn("dynamic_background_opacity yes", kitty_conf)
+
+        # 3. pk-bar : <=5 bureaux numérotés, >5 mode compact_dots
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_test_mod", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        pk_bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(pk_bar_mod)
+        mode_s, ids_s = pk_bar_mod.compute_workspace_strip_spec(2, [1, 2, 3])
+        self.assertEqual(mode_s, "numbered")
+        self.assertEqual(ids_s, [1, 2, 3])
+        mode_d, ids_d = pk_bar_mod.compute_workspace_strip_spec(8, [1, 2, 3, 4, 5, 8])
+        self.assertEqual(mode_d, "compact_dots")
+        self.assertIn(8, ids_d)
+
+        # 4. pk_sysutils : power profiles persistés, luminosité logicielle, keybindings isolés
+        import app.pk_sysutils as pksu
+
+        pp_file = self.troot / "power_profile.json"
+        sb_file = self.troot / "soft_brightness"
+        kb_file = self.troot / "keybindings.json"
+        hb_dir = self.troot / "hypr_binds"
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PROJECT_K_DRY_RUN": "1",
+                "PROJECT_K_POWER_PROFILE_PATH": str(pp_file),
+                "PROJECT_K_KEYBINDS_PATH": str(kb_file),
+            },
+            clear=False,
+        ), mock.patch.object(pksu, "_soft_brightness_path", return_value=sb_file):
+            ok_p, msg_p = pksu.set_power_profile("performance")
+            self.assertTrue(ok_p)
+            self.assertIn("Performance", msg_p)
+            self.assertEqual(pksu.get_power_profile()["active"], "performance")
+
+            real_path = pksu.Path
+
+            def _fake_path(arg):
+                if str(arg) == "/sys/class/backlight":
+                    return self.troot / "no_backlight_here"
+                return real_path(arg)
+
+            with mock.patch.object(pksu, "Path", side_effect=_fake_path):
+                self.assertTrue(pksu.set_brightness(60, absolute=True))
+                self.assertEqual(pksu.get_brightness()["percent"], 60)
+                self.assertTrue(pksu.set_brightness(-15, absolute=False))
+                self.assertEqual(pksu.get_brightness()["percent"], 45)
+                self.assertTrue(pksu.set_brightness(5, absolute=True))
+                self.assertEqual(pksu.get_brightness()["percent"], 20)
+
+            with mock.patch.object(pksu, "write_hypr_user_binds") as m_write:
+                ok_k, _ = pksu.save_custom_keybindings({"terminal": "SUPER + Return"})
+                self.assertTrue(ok_k)
+                m_write.assert_called_once()
+            loaded = {r["id"]: r["keys"] for r in pksu.load_custom_keybindings()}
+            self.assertEqual(loaded["terminal"], "SUPER + Return")
+            out_lua = pksu.write_hypr_user_binds({"terminal": "SUPER + Return"}, out_dir=hb_dir)
+            self.assertTrue(out_lua.exists())
+            self.assertTrue((hb_dir / "hyprland-user-binds.conf").exists())
+            self.assertIn("Return", (hb_dir / "hyprland-user-binds.conf").read_text(encoding="utf-8"))
+
+        # 5. ai_agent (Neon par défaut + Super Swarm éco), pk_store (Steam instantané), pk_voice (on_done)
+        from app.ai_agent import ProjectKAIAgent
+        from app.storage_engine import StorageEngine
+        import app.pk_store as pks
+        import app.pk_voice as pkv
+
+        se = StorageEngine(config_path=te.config_path)
+        ag = ProjectKAIAgent(te, se)
+        ag.set_provider("agy")
+        self.assertEqual(ag.get_ai_config()["model"], "gemini-4-neon-medium")
+        sw_cfg = ag.set_super_swarm_mode(True, url="http://127.0.0.1:8765")
+        self.assertTrue(sw_cfg.get("super_swarm_enabled"))
+        self.assertEqual(sw_cfg.get("super_swarm_url"), "http://127.0.0.1:8765")
+
+        res = pks.resolve_app_query("steam", use_network_ai=False)
+        items = res.get("items", [])
+        self.assertTrue(any(it.get("id") == "steam" for it in items))
+
+        speaker = pkv.VoiceSpeaker()
+        done_called = []
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            ok_sp = speaker.speak("Test dialogue", on_done=lambda: done_called.append(True))
+        self.assertFalse(ok_sp)
+        self.assertEqual(done_called, [True])
+
+    def test_vm_review_refinements_wofi_gallery_voice_bar_avatar_limusic(self) -> None:
+        import importlib.util
+        import os
+        from unittest import mock
+
+        # 1. Wofi sans logos + bords arrondis
+        wofi_cfg = (REPO_ROOT / "overlay-os" / "wofi" / "config").read_text(encoding="utf-8")
+        self.assertIn("allow_images=false", wofi_cfg)
+        exp_root = self.troot / "exp_review"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_review.json",
+            themes_dir=REPO_ROOT / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.set_opacity(0.60)
+        wofi_css = (exp_root / "overlay-os" / "wofi" / "style.css").read_text(encoding="utf-8")
+        self.assertIn("border-radius: 12px", wofi_css)
+        gtk_css_p = exp_root / "overlay-os" / "gtk-3.0" / "gtk.css"
+        self.assertTrue(gtk_css_p.is_file())
+        hypr_c = (exp_root / "overlay-os" / "hyprland-colors.conf").read_text(encoding="utf-8")
+        self.assertIn("active_opacity = 1.00", hypr_c)
+        self.assertIn("inactive_opacity = 0.96", hypr_c)
+        self.assertIn("pk_bg_opacity = 0.60", hypr_c)
+
+        # 2. Galerie pk-wall.py + accent adaptatif
+        wall_spec = importlib.util.spec_from_file_location(
+            "pk_wall_rev_mod", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py")
+        )
+        assert wall_spec and wall_spec.loader
+        pk_wall = importlib.util.module_from_spec(wall_spec)
+        wall_spec.loader.exec_module(pk_wall)
+
+        gal_dir = self.troot / "wall_gal"
+        src_img = self.troot / "sample_src.png"
+        pk_wall.render_wallpaper(src_img, mode="cosmic", width=160, height=90)
+        imported = pk_wall.import_wallpaper_to_gallery(src_img, dest_dir=gal_dir)
+        self.assertTrue(imported.is_file())
+        listed = pk_wall.list_gallery_wallpapers(dirs=[gal_dir])
+        self.assertEqual([p.name for p in listed], ["sample_src.png"])
+        acc = pk_wall.extract_dominant_accent(imported)
+        self.assertRegex(acc, r"^#[0-9a-fA-F]{6}$")
+        self.assertFalse(pk_wall.remove_wallpaper_from_gallery(src_img, allowed_dirs=[gal_dir]))
+        self.assertTrue(pk_wall.remove_wallpaper_from_gallery(imported, allowed_dirs=[gal_dir]))
+        self.assertFalse(imported.exists())
+
+        # 3. Voix IA (presets + persistance)
+        import app.pk_voice as pkv
+        v_cfg = self.troot / "voice.json"
+        self.assertGreaterEqual(len(pkv.VOICE_PRESETS), 6)
+        saved_v = pkv.set_selected_voice("edge:fr-FR-DeniseNeural", cfg_path=v_cfg)
+        self.assertEqual(saved_v, "edge:fr-FR-DeniseNeural")
+        self.assertEqual(pkv.get_selected_voice(cfg_path=v_cfg), "edge:fr-FR-DeniseNeural")
+
+        # 4. Barre flottante amovible
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_rev_mod", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        pk_bar = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(pk_bar)
+        b_cfg_p = self.troot / "bar.json"
+        with mock.patch.dict(os.environ, {"PROJECT_K_BAR_CFG_PATH": str(b_cfg_p)}, clear=False):
+            self.assertEqual(pk_bar.load_bar_config()["style"], "floating")
+            pk_bar.save_bar_config({"style": "solid", "position": "bottom", "show_music_visualizer": False})
+            loaded_b = pk_bar.load_bar_config()
+            self.assertEqual(loaded_b, {"style": "solid", "position": "bottom", "show_music_visualizer": False})
+
+        # 5. Avatar IA déplaçable (persistance)
+        av_spec = importlib.util.spec_from_file_location(
+            "pk_avatar_rev_mod", str(REPO_ROOT / "overlay-os" / "avatar" / "pk-avatar.py")
+        )
+        assert av_spec and av_spec.loader
+        pk_av = importlib.util.module_from_spec(av_spec)
+        av_spec.loader.exec_module(pk_av)
+        av_cfg_p = self.troot / "avatar_pos.json"
+        with mock.patch.dict(os.environ, {"PROJECT_K_AVATAR_POS_PATH": str(av_cfg_p)}, clear=False):
+            self.assertEqual(pk_av.load_avatar_pos(), (18, 18))
+            pk_av.save_avatar_pos(120, 42)
+            self.assertEqual(pk_av.load_avatar_pos(), (120, 42))
+
+        # 6. Catalogue Store : LiMusic présent
+        import app.pk_store as pks
+        self.assertTrue(any(it.get("id") == "limusic" for it in pks.APP_KNOWLEDGE_CATALOG))
+
+        # 7. Snap fenêtres Super+Flèches, Avatar Wayland rule, Salle 3D sans carrousel
+        hw_spec = importlib.util.spec_from_file_location(
+            "pk_hw_snap_mod", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py")
+        )
+        assert hw_spec and hw_spec.loader
+        pk_hw = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(pk_hw)
+        mon = {"x": 0, "y": 0, "width": 1440, "height": 900, "reserved": [0, 40, 0, 0]}
+        free_win = {"at": [200, 140], "size": [700, 450]}
+        lx, ly, lw, lh = pk_hw.compute_snap_geometry("snap-left", mon, free_win)
+        self.assertEqual((lx, ly), (8, 48))
+        self.assertGreater(lh, 800)
+        rx, ry, rw, rh = pk_hw.compute_snap_geometry("snap-right", mon, free_win)
+        self.assertGreater(rx, lw)
+        self.assertEqual((ry, rw, rh), (ly, lw, lh))
+        # Depuis gauche ou droite -> snap-up maximise TOUJOURS (façon Ubuntu GNOME)
+        lmx, lmy, lmw, lmh = pk_hw.compute_snap_geometry("snap-up", mon, {"at": [lx, ly], "size": [lw, lh]})
+        self.assertEqual((lmx, lmy), (8, 48))
+        self.assertGreaterEqual(lmw, 1400)
+        self.assertGreaterEqual(lmh, 800)
+        rmx, rmy, rmw, rmh = pk_hw.compute_snap_geometry("snap-up", mon, {"at": [rx, ry], "size": [rw, rh]})
+        self.assertEqual((rmx, rmy, rmw, rmh), (lmx, lmy, lmw, lmh))
+        # Depuis gauche -> snap-down restaure centré
+        ldx, ldy, ldw, ldh = pk_hw.compute_snap_geometry("snap-down", mon, {"at": [lx, ly], "size": [lw, lh]})
+        self.assertGreater(ldw, lw)
+        self.assertGreater(ldx, lx)
+        # Depuis libre -> snap-up maximise ; depuis maximisé -> snap-down restaure centré
+        mx, my, mw, mh = pk_hw.compute_snap_geometry("snap-up", mon, free_win)
+        self.assertGreaterEqual(mw, 1400)
+        rest_x, rest_y, rest_w, rest_h = pk_hw.compute_snap_geometry("snap-down", mon, {"at": [mx, my], "size": [mw, mh]})
+        self.assertLess(rest_w, mw)
+        self.assertGreater(rest_x, 0)
+        # Envoi du HUD dimensions vers fx.sock
+        import socket as _sock
+        import threading as _thr
+        fx_sock_p = self.troot / "fx.sock"
+        received: list[bytes] = []
+        srv = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        srv.bind(str(fx_sock_p))
+        srv.listen(1)
+        srv.settimeout(1.5)
+        def _accept_one() -> None:
+            try:
+                conn, _ = srv.accept()
+                received.append(conn.recv(256))
+                conn.close()
+            finally:
+                srv.close()
+        t = _thr.Thread(target=_accept_one, daemon=True)
+        t.start()
+        with mock.patch.dict(os.environ, {"PROJECT_K_FX_SOCK_PATH": str(fx_sock_p)}, clear=False):
+            self.assertTrue(pk_hw._notify_fx_hud(8, 48, 708, 844, "MOITIÉ GAUCHE"))
+        t.join(timeout=1.5)
+        self.assertEqual(received[0].decode("utf-8"), "HUD 8 48 708 844 MOITIÉ GAUCHE\n")
+
+        # Envoi de l'animation légère de réduction (MIN) + minimize_active_window dry-run
+        min_received: list[bytes] = []
+        srv2 = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        min_sock_p = self.troot / "fx_min.sock"
+        srv2.bind(str(min_sock_p))
+        srv2.listen(1)
+        srv2.settimeout(1.5)
+        def _accept_min() -> None:
+            try:
+                conn, _ = srv2.accept()
+                min_received.append(conn.recv(256))
+                conn.close()
+            finally:
+                srv2.close()
+        t2 = _thr.Thread(target=_accept_min, daemon=True)
+        t2.start()
+        with mock.patch.dict(os.environ, {"PROJECT_K_FX_SOCK_PATH": str(min_sock_p)}, clear=False):
+            self.assertTrue(pk_hw._notify_fx_minimize(100, 80, 640, 420))
+        t2.join(timeout=1.5)
+        self.assertEqual(min_received[0].decode("utf-8"), "MIN 100 80 640 420\n")
+        self.assertEqual(pk_hw.minimize_active_window(dry_run=True)["action"], "minimize")
+
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn("pk-avatar", lua_txt)
+        self.assertIn("snap-left", lua_txt)
+        self.assertIn("snap-right", lua_txt)
+        self.assertIn("pk-hw.py minimize", lua_txt)
+        sp_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
+        self.assertNotIn("carousel", sp_txt.lower())
+        self.assertIn("SecondBrainStore", sp_txt)
+        self.assertIn("compute_brain_layouts", sp_txt)
+        self.assertIn("_draw_crystal_core", sp_txt)
+        self.assertIn("_draw_orbital_rings", sp_txt)
+        self.assertIn("_draw_synaptic_links", sp_txt)
+        self.assertIn("_build_ai_dock", sp_txt)
+        self.assertIn("get_zoom_tier", sp_txt)
+        bar_txt = (REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py").read_text(encoding="utf-8")
+        self.assertIn("def _query_active_media", bar_txt)
+        self.assertIn("self.art_img", bar_txt)
+        self.assertIn("class BarVectorIcon", bar_txt)
+        self.assertIn("set_center_widget(btn_clock)", bar_txt)
+        self.assertIn("_trigger_workspace_wallpaper", bar_txt)
+
+        # 8. Transparence intelligente (pas de 0.92 opaque ni rgb solide), auto_adapt, avatar.sock, pk-fx.c cyber_scan+HUD+MIN, scène 3D
+        gtk_css = te.build_gtk_css()
+        self.assertNotIn("0.92);\n            color:", gtk_css)
+        self.assertIn("text-shadow:", gtk_css)
+        self.assertNotIn("combobox button.combo, button.combo {\n            background-image: none;\n            background-color: rgb(", gtk_css)
+        sw_txt = (REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py").read_text(encoding="utf-8")
+        self.assertIn("set_app_paintable(True)", sw_txt)
+        self.assertIn("OPERATOR_SOURCE", sw_txt)
+        clk_txt = (REPO_ROOT / "app" / "pk_clock.py").read_text(encoding="utf-8")
+        self.assertNotIn('("sw", "Chronomètre")', clk_txt)
+        set_txt = (REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py").read_text(encoding="utf-8")
+        for tofu in ("📶", "🖥", "🖱", "🌙", "📡"):
+            self.assertNotIn(tofu, set_txt)
+        self.assertNotIn("BUREAU 3D SPATIAL", set_txt)
+        self.assertIn("◆ Apparence", set_txt)
+        self.assertIn("❖ Système & MÀJ", set_txt)
+        self.assertIn("ARRIÈRE-PLAN & DOSSIERS PAR BUREAU", set_txt)
+        self.assertNotIn('"+ Lib"', set_txt)
+
+        self.assertTrue(pk_wall.load_wallpaper_config(self.troot / "missing_wall.json")["auto_adapt"])
+        lib_cfg_p = self.troot / "wall_libs.json"
+        saved_lib = pk_wall.save_wallpaper_libraries(
+            {"Noir Manga": ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"]},
+            "Noir Manga",
+            True,
+            cfg_path=lib_cfg_p,
+        )
+        self.assertTrue(saved_lib["per_workspace"])
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(1, saved_lib), Path("/tmp/a.png"))
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(2, saved_lib), Path("/tmp/b.png"))
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(3, saved_lib), Path("/tmp/c.png"))
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(4, saved_lib), Path("/tmp/a.png"))
+        self.assertTrue(str(pk_av._avatar_sock_path()).endswith("avatar.sock"))
+        sp_spec = importlib.util.spec_from_file_location(
+            "pk_spatial_rev_mod", str(REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py")
+        )
+        assert sp_spec and sp_spec.loader
+        pk_sp = importlib.util.module_from_spec(sp_spec)
+        sp_spec.loader.exec_module(pk_sp)
+        self.assertEqual(pk_sp.classify_wallpaper_scene(Path("tokyo_cyber_city.jpg"), None), "cyber_city")
+        self.assertEqual(pk_sp.classify_wallpaper_scene(Path("space_orbit.png"), None), "cosmic_void")
+        self.assertEqual(pk_sp._capture_window_previews([]), {})
+        self.assertEqual(pk_sp.build_room_quads([]), [])
+        fx_txt = (REPO_ROOT / "native" / "pk-fx.c").read_text(encoding="utf-8")
+        self.assertIn("fx.sock", fx_txt)
+        self.assertIn("j/activewindow", fx_txt)
+        self.assertIn("HUD ", fx_txt)
+        self.assertIn("MIN ", fx_txt)
+        self.assertIn("FX_MINIMIZE", fx_txt)
+        self.assertIn("cyber_scan", fx_txt)
+        self.assertNotIn("BATS[]", fx_txt)
+        self.assertNotIn("Vampire", fx_txt)
+
+    def test_top_bar_fullscreen_only_autohide_and_zero_filigrane(self) -> None:
+        import importlib.util
+        import cairo
+        from gi.repository import GLib
+
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_fs_test", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+
+        # Bitmask Hyprland : 0=normal, 1=maximisé (grand format), 2=plein écran, 3=les deux
+        self.assertFalse(bar_mod.is_true_fullscreen_mode(0))
+        self.assertFalse(bar_mod.is_true_fullscreen_mode(1))
+        self.assertTrue(bar_mod.is_true_fullscreen_mode(2))
+        self.assertTrue(bar_mod.is_true_fullscreen_mode(3))
+        self.assertTrue(bar_mod.is_true_fullscreen_mode(True))
+        self.assertFalse(bar_mod.is_true_fullscreen_mode(False))
+
+        self.assertTrue(bar_mod.parse_hypr_fullscreen_event("fullscreen>>1"))
+        self.assertFalse(bar_mod.parse_hypr_fullscreen_event("fullscreen>>0"))
+        self.assertIsNone(bar_mod.parse_hypr_fullscreen_event("workspace>>2"))
+
+        # Normalisation legacy "autohide" -> "top"
+        bar_cfg_p = self.troot / "bar_legacy.json"
+        bar_cfg_p.write_text('{"style":"floating","position":"autohide"}\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"PROJECT_K_BAR_CFG_PATH": str(bar_cfg_p)}):
+            self.assertEqual(bar_mod.load_bar_config()["position"], "top")
+            te = ThemeEngine(dry_run=True)
+            bar = bar_mod.RetractableTopBar(te=te, standalone=False)
+        self.addCleanup(bar.destroy)
+        if getattr(bar, "_timer_id", 0):
+            GLib.source_remove(bar._timer_id)
+            bar._timer_id = 0
+
+        # Hors plein écran : ne se replie JAMAIS
+        self.assertEqual(bar.bar_pos, "top")
+        self.assertFalse(bar._should_autohide())
+        bar._collapse_now()
+        self.assertTrue(bar.expanded)
+        self.assertTrue(bar.inner.get_visible())
+
+        # Entrée vrai plein écran : se replie immédiatement sans résidu visuel
+        bar._set_fullscreen_state(True)
+        self.assertTrue(bar._should_autohide())
+        self.assertFalse(bar.expanded)
+        self.assertFalse(bar.inner.get_visible())
+        self.assertTrue(bar.root.get_style_context().has_class("pk-bar-collapsed"))
+
+        # Vérification mathématique zéro filigrane : surface Cairo 100 % alpha=0 (octets 0x00)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 4)
+        cr = cairo.Context(surf)
+        cr.set_source_rgba(1.0, 0.2, 0.4, 0.9)
+        cr.paint()
+        ret_draw = bar._on_draw(bar, cr)
+        self.assertTrue(ret_draw)
+        surf.flush()
+        self.assertEqual(bytes(surf.get_data()), b"\x00" * (200 * 4 * 4))
+
+        # Survol bord d'écran : ré-affiche proprement
+        bar._on_enter()
+        self.assertTrue(bar.expanded)
+        self.assertTrue(bar.inner.get_visible())
+        self.assertFalse(bar.root.get_style_context().has_class("pk-bar-collapsed"))
+
+        # Faux leave-notify INFERIOR ignoré
+        ev_inf = mock.MagicMock()
+        ev_inf.detail = Gdk.NotifyType.INFERIOR
+        bar._on_leave(bar, ev_inf)
+        self.assertEqual(bar._collapse_timer, 0)
+
+        # Sortie plein écran : toujours déployé, ne se replie plus
+        bar._set_fullscreen_state(False)
+        self.assertFalse(bar._should_autohide())
+        self.assertTrue(bar.expanded)
+        self.assertTrue(bar.inner.get_visible())
+
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn('hl.bind("F11", hl.dsp.window.fullscreen())', lua_txt)
+        self.assertIn('hl.bind("ALT + F10", hl.dsp.window.fullscreen())', lua_txt)
+        self.assertIn("pk-bar-layer", lua_txt)
+
+    def test_settings_appearance_only_and_drag_drop_wallpaper_folders(self) -> None:
+        import importlib.util
+
+        wall_spec = importlib.util.spec_from_file_location(
+            "pk_wall_dnd_test", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py")
+        )
+        assert wall_spec and wall_spec.loader
+        pk_wall = importlib.util.module_from_spec(wall_spec)
+        wall_spec.loader.exec_module(pk_wall)
+
+        cfg_p = self.troot / "wall_dnd.json"
+        img1 = self.troot / "w1.png"
+        img2 = self.troot / "w2.png"
+        img3 = self.troot / "w3.png"
+        for ip in (img1, img2, img3):
+            ip.write_bytes(b"fake")
+
+        # 1. Drop image 2 sur image 1 -> crée "Dossier 1" avec [img1, img2]
+        fname, saved = pk_wall.merge_wallpapers_into_folder(str(img2), str(img1), cfg_path=cfg_p)
+        self.assertEqual(fname, "Dossier 1")
+        self.assertEqual(saved["libraries"]["Dossier 1"], [str(img1.resolve()), str(img2.resolve())])
+
+        # 2. Activer le dossier -> rotation cyclique B1=img1, B2=img2, B3=img1, B4=img2
+        applied = pk_wall.activate_wallpaper_folder("Dossier 1", ws_id=1, cfg_path=cfg_p, dry_run=True)
+        self.assertEqual(applied, str(img1.resolve()))
+        cfg_act = pk_wall.load_wallpaper_config(cfg_p)
+        self.assertTrue(cfg_act["per_workspace"])
+        self.assertEqual(cfg_act["active_library"], "Dossier 1")
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(1, cfg_act), img1.resolve())
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(2, cfg_act), img2.resolve())
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(3, cfg_act), img1.resolve())
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(4, cfg_act), img2.resolve())
+
+        # 3. Drop image 3 sur "Dossier 1" -> [img1, img2, img3] et répétition sur B4
+        saved3 = pk_wall.add_wallpaper_to_folder(str(img3), "Dossier 1", cfg_path=cfg_p)
+        self.assertEqual(len(saved3["libraries"]["Dossier 1"]), 3)
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(3, saved3), img3.resolve())
+        self.assertEqual(pk_wall.pick_workspace_wallpaper(4, saved3), img1.resolve())
+
+        # 4. Réordonnancement, renommage, retrait & auto-dissolution
+        saved_re = pk_wall.reorder_folder_wallpaper("Dossier 1", 0, 1, cfg_path=cfg_p)
+        self.assertEqual(saved_re["libraries"]["Dossier 1"][0], str(img2.resolve()))
+        new_n, saved_ren = pk_wall.rename_wallpaper_folder("Dossier 1", "Noir Manga", cfg_path=cfg_p)
+        self.assertEqual(new_n, "Noir Manga")
+        self.assertEqual(saved_ren["active_library"], "Noir Manga")
+
+        saved_rm1 = pk_wall.remove_wallpaper_from_folder(str(img3), "Noir Manga", cfg_path=cfg_p)
+        self.assertIn("Noir Manga", saved_rm1["libraries"])
+        saved_rm2 = pk_wall.remove_wallpaper_from_folder(str(img2), "Noir Manga", cfg_path=cfg_p)
+        self.assertNotIn("Noir Manga", saved_rm2["libraries"])
+        self.assertFalse(saved_rm2["per_workspace"])
+
+        # Dissolve explicite
+        fn_d, _ = pk_wall.merge_wallpapers_into_folder(str(img2), str(img1), cfg_path=cfg_p)
+        pk_wall.activate_wallpaper_folder(fn_d, ws_id=1, cfg_path=cfg_p, dry_run=True)
+        saved_dis = pk_wall.dissolve_wallpaper_folder(fn_d, cfg_path=cfg_p)
+        self.assertEqual(saved_dis["libraries"], {})
+        self.assertFalse(saved_dis["per_workspace"])
+
+        # 5. UI SettingsWindow : Apparence uniquement vs Système & MÀJ + handlers drag & drop
+        set_spec = importlib.util.spec_from_file_location(
+            "pk_settings_dnd_test", str(REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py")
+        )
+        assert set_spec and set_spec.loader
+        set_mod = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(set_mod)
+
+        def _collect_text(w: Gtk.Widget) -> list[str]:
+            out: list[str] = []
+            if isinstance(w, Gtk.Label):
+                out.append(w.get_text())
+            if isinstance(w, Gtk.Container):
+                for ch in w.get_children():
+                    out.extend(_collect_text(ch))
+            return out
+
+        ui_cfg_p = self.troot / "wall_ui.json"
+        te = ThemeEngine(dry_run=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_WALL_CFG_PATH": str(ui_cfg_p)}):
+            swin = set_mod.SettingsWindow(theme_engine=te, standalone=False, initial_page="appearance")
+            self.addCleanup(swin.destroy)
+            self.assertIn("appearance", swin._nav_btns)
+            self.assertIn("system", swin._nav_btns)
+            self.assertEqual(swin._nav_btns["appearance"].get_label(), "◆ Apparence")
+            self.assertEqual(swin._nav_btns["system"].get_label(), "❖ Système & MÀJ")
+
+            app_texts = _collect_text(swin.stack.get_child_by_name("appearance"))
+            sys_texts = _collect_text(swin.stack.get_child_by_name("system"))
+            self.assertNotIn("MISES À JOUR & SYSTÈME", app_texts)
+            self.assertIn("MISES À JOUR & SYSTÈME", sys_texts)
+
+            with mock.patch.object(swin._wall_mod, "list_gallery_wallpapers", return_value=[img1, img2, img3]):
+                swin._rebuild_wallpaper_gallery()
+                self.assertEqual(len(swin.wall_flow.get_children()), 3)
+
+                # Drop img2 sur img1 -> 1 tuile dossier + 1 vignette autonome (img3)
+                self.assertTrue(swin._on_drop_image_on_image(str(img2), str(img1)))
+                self.assertEqual(len(swin.wall_flow.get_children()), 2)
+                self.assertTrue(swin.folder_drawer.get_visible())
+
+                # Drop img3 sur le dossier -> 1 seule tuile dossier contenant les 3
+                self.assertTrue(swin._on_drop_onto_folder(str(img3), "Dossier 1"))
+                self.assertEqual(len(swin.wall_flow.get_children()), 1)
+
+                # Activation dossier
+                swin._activate_wall_folder("Dossier 1")
+                self.assertTrue(pk_wall.load_wallpaper_config(ui_cfg_p)["per_workspace"])
+
+                # Choisir une image seule désactive per_workspace
+                swin._set_wallpaper("image", str(img1))
+                self.assertFalse(pk_wall.load_wallpaper_config(ui_cfg_p)["per_workspace"])
+                self.assertEqual(pk_wall.load_wallpaper_config(ui_cfg_p)["active_library"], "")
+
+            # Vérifier que SettingsWindow utilise dry_run=False hors PROJECT_K_DRY_RUN=1 (sans toucher à l'hôte)
+            fake_te_live = ThemeEngine(
+                config_path=self.troot / "live_settings.json",
+                themes_dir=self.troot / "no_themes",
+                export_root=str(self.troot / "live_exp"),
+                dry_run=False,
+            )
+            with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "0", "PROJECT_K_WALL_CFG_PATH": str(ui_cfg_p)}):
+                with mock.patch.object(set_mod, "ThemeEngine", return_value=fake_te_live) as m_te:
+                    swin_live = set_mod.SettingsWindow(theme_engine=None, standalone=False, initial_page="appearance")
+                    self.addCleanup(swin_live.destroy)
+                    m_te.assert_called_once_with(dry_run=False)
+                with (
+                    mock.patch.object(swin_live._wall_mod, "activate_wallpaper_folder", return_value=str(img1)) as m_act,
+                    mock.patch.object(swin_live._wall_mod, "extract_dominant_accent", return_value="#ffffff"),
+                    mock.patch.object(swin_live, "_set_accent"),
+                ):
+                    swin_live._activate_wall_folder("Dossier 1")
+                    m_act.assert_called_once_with("Dossier 1", ws_id=1, cfg_path=ui_cfg_p, dry_run=False)
+            fake_te_dry = ThemeEngine(dry_run=True)
+            with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+                with mock.patch.object(set_mod, "ThemeEngine", return_value=fake_te_dry) as m_te_dry:
+                    swin_dry = set_mod.SettingsWindow(theme_engine=None, standalone=False, initial_page="appearance")
+                    self.addCleanup(swin_dry.destroy)
+                    m_te_dry.assert_called_once_with(dry_run=True)
+
+    def test_lockscreen_blocks_all_actions_and_shortcuts(self) -> None:
+        import importlib.util
+
+        lock_sh_txt = (REPO_ROOT / "overlay-os" / "lock" / "lock.sh").read_text(encoding="utf-8")
+        self.assertNotIn('!= "/usr/bin/hyprlock"', lock_sh_txt)
+        self.assertIn("[p]k-switch", lock_sh_txt)
+        self.assertIn("[p]k-hud", lock_sh_txt)
+        self.assertIn("wofi", lock_sh_txt)
+
+        hl_conf = (REPO_ROOT / "overlay-os" / "lock" / "hyprlock.conf").read_text(encoding="utf-8")
+        for obsolete in ("disable_loading_bar", "grace", "no_fade_in"):
+            self.assertNotIn(obsolete, hl_conf)
+
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn('hl.define_submap("pk_locked"', lua_txt)
+        self.assertIn("pk-lock-layer", lua_txt)
+        self.assertIn("allow_session_lock_restore = true", lua_txt)
+        self.assertNotIn("locked = true", lua_txt)
+
+        # pk-lock.py : filtrage clavier & blocage delete-event
+        lk_spec = importlib.util.spec_from_file_location(
+            "pk_lock_test", str(REPO_ROOT / "overlay-os" / "lock" / "pk-lock.py")
+        )
+        assert lk_spec and lk_spec.loader
+        pk_lock = importlib.util.module_from_spec(lk_spec)
+        lk_spec.loader.exec_module(pk_lock)
+
+        for k, st in (
+            ("Tab", 0),
+            ("Tab", int(Gdk.ModifierType.MOD1_MASK)),
+            ("F4", int(Gdk.ModifierType.MOD1_MASK)),
+            ("space", int(Gdk.ModifierType.CONTROL_MASK)),
+            ("q", int(Gdk.ModifierType.CONTROL_MASK)),
+            ("t", int(Gdk.ModifierType.SUPER_MASK)),
+            ("Escape", 0),
+            ("F1", 0),
+            ("F11", 0),
+            ("Print", 0),
+            ("XF86AudioRaiseVolume", 0),
+        ):
+            self.assertFalse(pk_lock.is_key_allowed_while_locked(k, st), f"{k} (state={st}) doit être bloqué")
+        for k in ("a", "A", "Return", "BackSpace", "Shift_L"):
+            self.assertTrue(pk_lock.is_key_allowed_while_locked(k, 0), f"{k} doit rester autorisé")
+
+        te = ThemeEngine(dry_run=True)
+        lk_win = pk_lock.LockScreenWindow(te=te)
+        self.addCleanup(lk_win.destroy)
+        self.assertTrue(lk_win._on_delete_event())
+        lk_win._unlocked = True
+        self.assertFalse(lk_win._on_delete_event())
+
+        # pk-switch.py & pk-hud.py : blocage immédiat quand screen.lock est actif
+        lock_file = self.troot / "screen.lock"
+        lock_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        sw_spec = importlib.util.spec_from_file_location(
+            "pk_switch_lock_test", str(REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py")
+        )
+        assert sw_spec and sw_spec.loader
+        pk_sw = importlib.util.module_from_spec(sw_spec)
+        sw_spec.loader.exec_module(pk_sw)
+
+        hud_spec = importlib.util.spec_from_file_location(
+            "pk_hud_lock_test", str(REPO_ROOT / "overlay-os" / "hud" / "pk-hud.py")
+        )
+        assert hud_spec and hud_spec.loader
+        pk_hud = importlib.util.module_from_spec(hud_spec)
+        hud_spec.loader.exec_module(pk_hud)
+
+        with mock.patch.dict(os.environ, {"PROJECT_K_LOCK_FILE": str(lock_file)}):
+            self.assertTrue(pk_sw.is_session_locked())
+            self.assertTrue(pk_hud.is_session_locked())
+            with mock.patch.object(pk_sw, "launch_switcher_ui") as m_launch:
+                self.assertEqual(pk_sw.main(["--workspace"]), 0)
+                m_launch.assert_not_called()
+
+
+    def test_wallpaper_fit_to_exact_monitor_resolution(self) -> None:
+        import importlib.util
+        from gi.repository import GdkPixbuf
+
+        spec = importlib.util.spec_from_file_location(
+            "pk_wall_fit_test", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py")
+        )
+        assert spec and spec.loader
+        pk_wall = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pk_wall)
+
+        src = self.troot / "hd_16x9.png"
+        GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 2720, 1530).savev(str(src), "png", [], [])
+        home = self.troot / "fit_home"
+        home.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home), "PROJECT_K_DRY_RUN": "0"}):
+            # Écran 16:10 (VM 1440x900) et 16:9 (1920x1080) : taille exacte, cache réutilisé
+            for tw, th in ((1440, 900), (1920, 1080)):
+                out = pk_wall.fit_wallpaper_for_monitor(src, tw, th)
+                self.assertNotEqual(out, src)
+                pb = GdkPixbuf.Pixbuf.new_from_file(str(out))
+                self.assertEqual((pb.get_width(), pb.get_height()), (tw, th))
+                self.assertEqual(pk_wall.fit_wallpaper_for_monitor(src, tw, th), out)
+            # Image déjà à la bonne taille : renvoyée telle quelle
+            exact = self.troot / "exact.png"
+            GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 1440, 900).savev(str(exact), "png", [], [])
+            self.assertEqual(pk_wall.fit_wallpaper_for_monitor(exact, 1440, 900), exact)
+        # DRY_RUN : aucun fichier généré
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            self.assertEqual(pk_wall.fit_wallpaper_for_monitor(src, 1440, 900), src)
+
+    def test_voice_neural_overhaul_streaming_cascade_and_agent_ui(self) -> None:
+        import base64
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import json
+        import os
+        import threading
+        import app.pk_voice as pkv
+        from app.ai_agent import ProjectKAIAgent
+        from app.pk_agent import AgentWindow
+        from app.storage_engine import StorageEngine
+        from app.theme_engine import ThemeEngine
+
+        # 1. Normalisation prosodique française & découpage en phrases
+        raw_txt = (
+            "◈ **Project_K** [Documentation](https://example.org/doc) utilise 42% RAM "
+            "et 262 Mo (sur 4 Go) à 21°C 🎙\n"
+            "```python\nprint('x')\n```\n"
+            "MÀJ prête ↔ système."
+        )
+        cleaned = pkv.clean_text_for_tts(raw_txt)
+        self.assertIn("Project K", cleaned)
+        self.assertIn("Documentation", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertIn("42 pour cent", cleaned)
+        self.assertIn("262 mégaoctets", cleaned)
+        self.assertIn("4 gigaoctets", cleaned)
+        self.assertIn("21 degrés", cleaned)
+        self.assertIn("mise à jour", cleaned)
+        self.assertIn("vers", cleaned)
+        self.assertIn("bloc de code", cleaned)
+        self.assertNotIn("◈", cleaned)
+        self.assertNotIn("🎙", cleaned)
+
+        long_txt = (
+            "Première phrase complète et claire pour tester la coupure propre. "
+            "Deuxième phrase tout aussi complète avec des détails techniques importants. "
+            "Troisième phrase finale qui dépasse largement la limite voulue."
+        )
+        trunc = pkv.clean_text_for_tts(long_txt, max_chars=120)
+        self.assertLessEqual(len(trunc), 120)
+        self.assertTrue(trunc.endswith("."))
+
+        segs = pkv.split_tts_sentences(
+            "OK. Voici une phrase suffisamment longue pour la synthèse. "
+            "Et voici une troisième phrase naturelle et fluide.",
+            max_chunk=90,
+        )
+        self.assertGreaterEqual(len(segs), 1)
+        self.assertTrue(all(len(s) <= 90 for s in segs))
+
+        # 2. Persistance & isolation dynamique HOME (anti-pollution hôte)
+        v_cfg = self.troot / "voice_overhaul.json"
+        st1 = pkv.set_voice_settings(
+            voice_id="edge:fr-FR-VivienneMultilingualNeural",
+            speed=1.90,
+            auto_speak=True,
+            cfg_path=v_cfg,
+        )
+        self.assertEqual(st1["speed"], 1.35)
+        self.assertTrue(st1["auto_speak"])
+        pkv.set_selected_voice("edge:fr-FR-RemyMultilingualNeural", cfg_path=v_cfg)
+        st2 = pkv.get_voice_settings(cfg_path=v_cfg)
+        self.assertEqual(st2["voice_id"], "edge:fr-FR-RemyMultilingualNeural")
+        self.assertEqual(st2["speed"], 1.35)
+        self.assertTrue(st2["auto_speak"])
+        self.assertEqual(pkv.set_voice_settings(speed=0.20, cfg_path=v_cfg)["speed"], 0.80)
+
+        fake_home = self.troot / "fake_voice_home"
+        fake_home.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home), "PROJECT_K_VOICE_CFG_PATH": ""}, clear=False):
+            resolved = pkv._voice_cfg_file()
+            self.assertEqual(resolved, fake_home / ".config" / "project_k" / "voice.json")
+
+        # 3. Détection players (repli gst-launch-1.0) & lecture sample_rate Piper
+        fake_onnx_22 = self.troot / "fr_FR-siwis-medium.onnx"
+        fake_onnx_22.write_bytes(b"onnx")
+        fake_onnx_22.with_name(fake_onnx_22.name + ".json").write_text(
+            json.dumps({"audio": {"sample_rate": 22050}}), encoding="utf-8"
+        )
+        self.assertEqual(pkv._read_piper_sample_rate(fake_onnx_22), 22050)
+        fake_onnx_16 = self.troot / "fr_FR-low.onnx"
+        fake_onnx_16.write_bytes(b"onnx")
+        fake_onnx_16.with_name(fake_onnx_16.name + ".json").write_text(
+            json.dumps({"audio": {"sample_rate": 16000}}), encoding="utf-8"
+        )
+        self.assertEqual(pkv._read_piper_sample_rate(fake_onnx_16), 16000)
+
+        def _fake_which_gst(name: str):
+            return "/usr/bin/gst-launch-1.0" if name == "gst-launch-1.0" else None
+
+        with mock.patch.object(pkv.shutil, "which", side_effect=_fake_which_gst):
+            p_mp3 = pkv._audio_player_for_mp3()
+            self.assertIsNotNone(p_mp3)
+            self.assertIn("gst-launch-1.0", p_mp3[0])
+
+        # 4. Cascade & annulation VoiceSpeaker + Gemini Native TTS loopback mock
+        speaker = pkv.VoiceSpeaker()
+        done_ev = threading.Event()
+        used_engines = []
+        with mock.patch.dict(
+            os.environ,
+            {"PROJECT_K_DRY_RUN": "0", "PROJECT_K_VOICE_CFG_PATH": str(v_cfg)},
+            clear=False,
+        ), mock.patch.object(speaker, "_run_edge_stream", return_value=False), \
+             mock.patch.object(speaker, "_run_gemini_tts", return_value=False), \
+             mock.patch.object(speaker, "_run_kokoro_local", return_value=False), \
+             mock.patch.object(speaker, "_run_piper_local", return_value=True):
+            ok_sp = speaker.speak(
+                "Test de cascade neuronale.",
+                voice_id="edge:fr-FR-RemyMultilingualNeural",
+                on_done=done_ev.set,
+                on_engine=used_engines.append,
+            )
+            self.assertTrue(ok_sp)
+            self.assertTrue(done_ev.wait(timeout=3.0))
+        self.assertEqual(speaker.last_engine_used, "piper")
+        self.assertEqual(used_engines, ["piper"])
+
+        # Annulation par génération : un ancien gen_id ne peut pas enregistrer un process
+        old_gen = speaker._speak_gen
+        speaker.stop()
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        self.assertFalse(speaker._register_proc(old_gen, fake_proc))
+        fake_proc.terminate.assert_called_once()
+
+        # Gemini Native TTS via serveur loopback HTTP
+        captured_reqs = []
+        pcm_sample = b"\x01\x00\x02\x00" * 40
+        b64_pcm = base64.b64encode(pcm_sample).decode("ascii")
+
+        class _GeminiTTSHandler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt, *_args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured_reqs.append({"path": self.path, "body": body})
+                resp = {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "inlineData": {
+                                            "mimeType": "audio/L16;rate=24000",
+                                            "data": b64_pcm,
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _GeminiTTSHandler)
+        srv_th = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_th.start()
+        try:
+            played_pcm = []
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "PROJECT_K_GEMINI_BASE_URL": f"http://127.0.0.1:{srv.server_address[1]}",
+                    "PROJECT_K_GEMINI_TTS_MODEL": "gemini-2.5-flash-preview-tts",
+                    "GEMINI_API_KEY": "fake-key-test",
+                },
+                clear=False,
+            ), mock.patch.object(pkv, "_audio_player_for_raw_pcm", return_value=["fake-player"]), \
+                 mock.patch.object(
+                     speaker,
+                     "_play_raw_pcm",
+                     side_effect=lambda _g, b, sample_rate=24000: (played_pcm.append((b, sample_rate)), True)[1],
+                 ):
+                ok_gem = speaker._run_gemini_tts(
+                    speaker._speak_gen,
+                    "Bonjour depuis Gemini Studio.",
+                    pkv.get_voice_preset("gemini:Charon"),
+                    None,
+                )
+            self.assertTrue(ok_gem)
+            self.assertEqual(len(captured_reqs), 1)
+            gen_cfg = captured_reqs[0]["body"]["generationConfig"]
+            self.assertEqual(gen_cfg["responseModalities"], ["AUDIO"])
+            self.assertEqual(gen_cfg["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Charon")
+            self.assertEqual(played_pcm, [(pcm_sample, 24000)])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            srv_th.join(timeout=2.0)
+
+        # 5. UI AgentWindow (page voice intégrée, sans crash self.voice_speaker, vitesse persistée)
+        exp_root = self.troot / "exp_voice_ui"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_voice_ui.json",
+            themes_dir=REPO_ROOT / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        se = StorageEngine(config_path=te.config_path)
+        ag = ProjectKAIAgent(te, se)
+        with mock.patch.dict(
+            os.environ,
+            {"PROJECT_K_DRY_RUN": "1", "PROJECT_K_VOICE_CFG_PATH": str(v_cfg)},
+            clear=False,
+        ):
+            win = AgentWindow(theme_engine=te, storage_engine=se, ai_agent=ag, standalone=False)
+            try:
+                win._open_voice_picker()
+                self.assertEqual(win.view_stack.get_visible_child_name(), "voice")
+                with mock.patch.object(win._speaker, "preview_voice", return_value=False) as m_prev:
+                    win._preview_voice_id("edge:fr-FR-VivienneMultilingualNeural")
+                    m_prev.assert_called_once()
+                    self.assertEqual(m_prev.call_args.args[0], "edge:fr-FR-VivienneMultilingualNeural")
+                pkv.set_voice_settings(speed=1.00, cfg_path=v_cfg)
+                new_spd = win._adjust_voice_speed(0.05)
+                self.assertEqual(new_spd, 1.05)
+                self.assertEqual(win._lbl_voice_speed.get_text(), "1.05×")
+                self.assertEqual(pkv.get_voice_settings(cfg_path=v_cfg)["speed"], 1.05)
+                win._open_voice_picker()
+                self.assertEqual(win.view_stack.get_visible_child_name(), "chat")
+            finally:
+                win.destroy()
+
+    def test_spatial3d_second_brain_graph_layouts_ai_and_zero_idle(self) -> None:
+        import importlib.util
+        import json
+        import math
+        import os
+
+        spec = importlib.util.spec_from_file_location(
+            "pk_sb3d_test", str(REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py")
+        )
+        assert spec and spec.loader
+        sb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sb)
+
+        # 1. Isolation dynamique HOME
+        fake_home = self.troot / "sb_fake_home"
+        fake_home.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home), "PROJECT_K_SECOND_BRAIN_PATH": ""}, clear=False):
+            self.assertEqual(sb.second_brain_path(), fake_home / ".config" / "project_k" / "second_brain.json")
+
+        # 2. Ingestion notes Markdown (#tags, [[wikilinks]], checklists) + Kanban lecture seule
+        notes_d = self.troot / "sb_notes"
+        notes_d.mkdir(exist_ok=True)
+        (notes_d / "Hyprland_Wayland.md").write_text(
+            "# Hyprland Wayland\n\nCompositeur Wayland rapide avec mémoire optimisée.\n#systeme\n- [x] Config Lua\n- [ ] Test USB\n[[Memoire_RAM]]\n",
+            encoding="utf-8",
+        )
+        (notes_d / "Memoire_RAM.md").write_text(
+            "# Memoire RAM\n\nOptimisation mémoire vive et zéro processeur repos.\n#systeme\n",
+            encoding="utf-8",
+        )
+        (notes_d / "Agent_Vocal.md").write_text(
+            "# Agent Vocal\n\nSynthèse vocale naturelle et mémoire optimisée pour l'assistant.\n#intelligence\n",
+            encoding="utf-8",
+        )
+        kb_p = self.troot / "sb_kanban.json"
+        kb_p.write_text(
+            json.dumps(
+                {
+                    "active_board": "Main",
+                    "boards": {
+                        "Main": [
+                            {"id": "c1", "title": "Valider mode orbital", "col": "doing", "tag": "systeme"},
+                            {"id": "c2", "title": "Tâche finie", "col": "done", "tag": "systeme"},
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        brain_p = self.troot / "second_brain.json"
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PROJECT_K_DRY_RUN": "1",
+                "PROJECT_K_SECOND_BRAIN_PATH": str(brain_p),
+                "PROJECT_K_NOTES_DIR": str(notes_d),
+                "PROJECT_K_KANBAN_PATH": str(kb_p),
+            },
+            clear=False,
+        ):
+            store = sb.SecondBrainStore()
+            g = store.build_graph()
+            self.assertFalse(g["use_starter"])
+            self.assertGreaterEqual(len(g["nodes"]), 3)
+            self.assertTrue(any(e["kind"] == "wikilink" for e in g["edges"]))
+            self.assertTrue(any(o["text"] == "Valider mode orbital" for o in g["objectives"]))
+            self.assertFalse(any(o["text"] == "Tâche finie" for o in g["objectives"]))
+
+            missing = store.find_missing_links(limit=6)
+            self.assertGreaterEqual(len(missing), 1)
+            self.assertTrue(all("src" in m and "dst" in m and "reason" in m for m in missing))
+
+            # Création nœud + arête + objectifs persistés
+            new_nd = store.add_node("Noeud Persistant", "Systeme", content="Test persistance.", link_to_id=g["nodes"][0]["id"])
+            self.assertTrue(brain_p.is_file())
+            self.assertTrue(store.add_edge(new_nd["id"], g["nodes"][1]["id"]))
+            self.assertFalse(store.add_edge(new_nd["id"], g["nodes"][1]["id"]))  # idempotent
+            obj = store.add_objective("Relier les clusters", cluster_id="cl_systeme")
+            self.assertTrue(store.toggle_objective(obj["id"]))
+
+            # Géométries 3D Planetary & Neural + paliers de zoom
+            g2 = store.build_graph()
+            layouts = sb.compute_brain_layouts(g2)
+            self.assertEqual(set(layouts["nodes"].keys()), {str(n["id"]) for n in g2["nodes"]})
+            for rec in layouts["nodes"].values():
+                for mode_k in ("planetary", "neural"):
+                    self.assertTrue(all(math.isfinite(v) for v in rec[mode_k]))
+            self.assertEqual(sb.get_zoom_tier(4.2), "NEAR")
+            self.assertEqual(sb.get_zoom_tier(8.5), "MID")
+            self.assertEqual(sb.get_zoom_tier(13.0), "FAR")
+
+            # UI SpatialRoomWindow headless GTK + 0 % CPU au repos
+            win = sb.SpatialRoomWindow(standalone=False, store=store)
+            try:
+                self.assertEqual(win.toggle_view_mode(), "neural")
+                self.assertEqual(win.toggle_view_mode(), "planetary")
+                self.assertTrue(win.toggle_all_links())
+                win._toggle_panel(win._obj_box)
+                self.assertTrue(win._obj_box.get_visible())
+                target_id = str(g2["nodes"][0]["id"])
+                win.select_item(target_id, open_dock=True)
+                self.assertTrue(win._inspector_box.get_visible())
+                self.assertTrue(win._ai_dock_body.get_visible())
+                win._run_quick_action("missing_links")
+                self.assertTrue(bool(win._insp_ai_lbl.get_text().strip()))
+
+                # Vérifier l'arrêt automatique de la boucle au repos (locked=True + stabilisé)
+                win.locked = True
+                win._settle_now()
+                self.assertFalse(win._tick())
+                self.assertEqual(win._tick_id, 0)
+            finally:
+                win.destroy()
+
+    def test_ui_polish_3d_perf_wofi_avatar_wall_and_steam_fix(self) -> None:
+        import importlib.util
+        import os
+        import cairo
+
+        # 1. Second Brain 3D performance optimization & Hyprland rules
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
+        self.assertIn('name  = "pk-spatial3d"', lua_txt)
+        self.assertIn("no_blur = true", lua_txt)
+        self.assertIn('name  = "pk-agent-layer"', lua_txt)
+        self.assertIn("noblur", conf_txt)
+        self.assertIn("pk-agent", conf_txt)
+
+        sb_spec = importlib.util.spec_from_file_location(
+            "pk_sb3d_perf_test", str(REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py")
+        )
+        assert sb_spec and sb_spec.loader
+        sb = importlib.util.module_from_spec(sb_spec)
+        sb_spec.loader.exec_module(sb)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            win3d = sb.SpatialRoomWindow(standalone=False)
+            try:
+                self.assertTrue(win3d._glow_sprites)
+                self.assertTrue(any(r.get("points") for r in win3d.layouts.get("rings", [])))
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 360)
+                cr = cairo.Context(surf)
+                with mock.patch.object(win3d.canvas, "get_allocated_width", return_value=640), \
+                     mock.patch.object(win3d.canvas, "get_allocated_height", return_value=360):
+                    win3d._on_draw(win3d.canvas, cr)
+                    bg1 = win3d._bg_cache
+                    self.assertIsNotNone(bg1)
+                    win3d._on_draw(win3d.canvas, cr)
+                    self.assertIs(win3d._bg_cache, bg1)
+                    self.assertTrue(win3d._text_ext_cache)
+            finally:
+                win3d.destroy()
+
+        # 2. Compact Wofi config & CSS
+        wofi_cfg = (REPO_ROOT / "overlay-os" / "wofi" / "config").read_text(encoding="utf-8")
+        self.assertIn("width=420", wofi_cfg)
+        self.assertIn("height=310", wofi_cfg)
+        self.assertIn("lines=7", wofi_cfg)
+        exp_root = self.troot / "exp_wofi_compact"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_wofi_compact.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.set_active_theme("monochrome-wireframe")
+        wofi_css = (exp_root / "overlay-os" / "wofi" / "style.css").read_text(encoding="utf-8")
+        self.assertIn("padding: 5px 10px;", wofi_css)
+        self.assertIn("border-radius: 12px;", wofi_css)
+
+        # 3. Avatar: zéro infobulle + ancrage dynamique du HUD Agent IA
+        av_spec = importlib.util.spec_from_file_location(
+            "pk_avatar_pos_test", str(REPO_ROOT / "overlay-os" / "avatar" / "pk-avatar.py")
+        )
+        assert av_spec and av_spec.loader
+        av = importlib.util.module_from_spec(av_spec)
+        av_spec.loader.exec_module(av)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            av_win = av.CyberAvatarWindow(theme_engine=te, standalone=False)
+            try:
+                self.assertIsNone(av_win.get_tooltip_text())
+            finally:
+                av_win.destroy()
+
+        from app.pk_agent import compute_hud_anchor_from_avatar
+
+        br = compute_hud_anchor_from_avatar(1370, 837, mon_w=1440, mon_h=900)
+        self.assertTrue(br["anchor_right"] and br["anchor_bottom"])
+        bl = compute_hud_anchor_from_avatar(20, 837, mon_w=1440, mon_h=900)
+        self.assertTrue(bl["anchor_left"] and bl["anchor_bottom"])
+        tr = compute_hud_anchor_from_avatar(1370, 20, mon_w=1440, mon_h=900)
+        self.assertTrue(tr["anchor_right"] and tr["anchor_top"])
+        self.assertGreaterEqual(tr["margin_top"], 48)
+
+        # 4. Wallpaper flicker guards (stale skip + flock + j/layers wait)
+        w_spec = importlib.util.spec_from_file_location(
+            "pk_wall_flicker_test", str(REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py")
+        )
+        assert w_spec and w_spec.loader
+        wm = importlib.util.module_from_spec(w_spec)
+        w_spec.loader.exec_module(wm)
+        cache_d = self.troot / "wall_cache_flicker"
+        cache_d.mkdir(exist_ok=True)
+        (cache_d / "desired_ws_wall").write_text("3", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"PROJECT_K_CACHE_DIR": str(cache_d)}, clear=False):
+            self.assertTrue(wm._is_ws_request_stale(2, force=False))
+            self.assertFalse(wm._is_ws_request_stale(3, force=False))
+            self.assertFalse(wm._is_ws_request_stale(2, force=True))
+        wall_src = (REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py").read_text(encoding="utf-8")
+        self.assertIn("flock", wall_src)
+        self.assertIn("_wait_swaybg_mapped", wall_src)
+
+        # 5. Steam Arch installer helpers ([multilib] + Vulkan provider per GPU/VM)
+        from app.pk_store import _multilib_enabled, detect_steam_arch_deps
+
+        self.assertFalse(_multilib_enabled("#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n"))
+        self.assertTrue(_multilib_enabled("[multilib]\nInclude = /etc/pacman.d/mirrorlist\n"))
+        sw_deps = detect_steam_arch_deps(env={"LIBGL_ALWAYS_SOFTWARE": "1"}, drm_vendors=["0x1af4"])
+        self.assertIn("vulkan-swrast", sw_deps)
+        self.assertIn("lib32-vulkan-swrast", sw_deps)
+        amd_deps = detect_steam_arch_deps(env={}, drm_vendors=["0x1002"])
+        self.assertIn("vulkan-radeon", amd_deps)
+        self.assertIn("lib32-vulkan-radeon", amd_deps)
+        intel_deps = detect_steam_arch_deps(env={}, drm_vendors=["0x8086"])
+        self.assertIn("vulkan-intel", intel_deps)
+        self.assertIn("lib32-vulkan-intel", intel_deps)
+
+    def test_arrow_keynav_rounded_windows_titles_and_second_brain_v2(self) -> None:
+        import importlib.util
+        import os
+
+        # 1. Navigation spatiale universelle aux flèches
+        from app.pk_keynav import pick_spatial_target
+        from app.pk_widgets import CyberSwitch, SegmentedSlider
+
+        grid_rects = [
+            (0.0, 0.0, 100.0, 32.0),    # 0 top-left
+            (120.0, 0.0, 100.0, 32.0),  # 1 top-right
+            (0.0, 50.0, 100.0, 32.0),   # 2 bottom-left
+            (120.0, 50.0, 100.0, 32.0), # 3 bottom-right
+        ]
+        self.assertEqual(pick_spatial_target(None, grid_rects, "Down"), 0)
+        self.assertEqual(pick_spatial_target(None, grid_rects, "Up"), 3)
+        self.assertEqual(pick_spatial_target(0, grid_rects, "Right"), 1)
+        self.assertEqual(pick_spatial_target(0, grid_rects, "Down"), 2)
+        self.assertEqual(pick_spatial_target(3, grid_rects, "Up"), 1)
+        self.assertEqual(pick_spatial_target(3, grid_rects, "Left"), 2)
+        self.assertEqual(pick_spatial_target(3, grid_rects, "Right"), 0)  # wrap-around
+
+        sw = CyberSwitch(active=False)
+        self.assertTrue(sw.get_can_focus())
+        sl = SegmentedSlider(0, 100, 10, 40, interactive=True)
+        self.assertTrue(sl.get_can_focus())
+        ev_r = type("Ev", (), {"keyval": Gdk.KEY_Right})()
+        ev_l = type("Ev", (), {"keyval": Gdk.KEY_Left})()
+        self.assertTrue(sl._on_key(sl, ev_r))
+        self.assertGreater(sl.get_value(), 40.0)
+        val_after_r = sl.get_value()
+        self.assertTrue(sl._on_key(sl, ev_l))
+        self.assertLess(sl.get_value(), val_after_r)
+        sw.destroy()
+        sl.destroy()
+
+        # 2. Mode fenêtres arrondies + CSS :focus propre
+        exp_root = self.troot / "exp_round_mode"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_round_mode.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.set_active_theme("monochrome-wireframe")
+        self.assertEqual(te.set_window_rounding_mode("rounded", reload=False), "rounded")
+        hc_round = (exp_root / "overlay-os" / "hyprland-colors.conf").read_text(encoding="utf-8")
+        lk_round = (exp_root / "overlay-os" / "lock" / "hyprlock-colors.conf").read_text(encoding="utf-8")
+        self.assertIn("rounding = 12", hc_round)
+        self.assertIn("$pk_rounding = 12", lk_round)
+        css_round = te.build_gtk_css()
+        self.assertIn("border-radius: 12px;", css_round)
+        self.assertIn(":focus", css_round)
+
+        self.assertEqual(te.set_window_rounding_mode("sharp", reload=False), "sharp")
+        hc_sharp = (exp_root / "overlay-os" / "hyprland-colors.conf").read_text(encoding="utf-8")
+        self.assertIn("rounding = 2", hc_sharp)
+        te.set_active_theme("neon-hud")
+        hc_neon_sharp = (exp_root / "overlay-os" / "hyprland-colors.conf").read_text(encoding="utf-8")
+        self.assertIn("rounding = 0", hc_neon_sharp)
+        te.set_active_theme("stealth-glass")
+        self.assertNotIn("rgba(255, 255, 255,", te.build_gtk_css())
+
+        # Boutons arrondi/angles nets exposés dans Paramètres + titre simplifié
+        set_spec = importlib.util.spec_from_file_location(
+            "pk_set_round_test", str(REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py")
+        )
+        assert set_spec and set_spec.loader
+        sm = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(sm)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            swin = sm.SettingsWindow(theme_engine=te, standalone=False)
+            try:
+                self.assertEqual(swin.lbl_title.get_text(), "Paramètres")
+                self.assertTrue(hasattr(swin, "btn_round_soft"))
+                self.assertTrue(hasattr(swin, "btn_round_sharp"))
+                self.assertTrue(getattr(swin, "_pk_arrow_nav_installed", False))
+            finally:
+                swin.destroy()
+
+        # 3. Second Cerveau v2 : branches équilibrées, zéro étoiles, lien/fusion/déplacement/suppression/menu clic droit
+        sb_spec = importlib.util.spec_from_file_location(
+            "pk_sb_v2_test", str(REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py")
+        )
+        assert sb_spec and sb_spec.loader
+        sb = importlib.util.module_from_spec(sb_spec)
+        sb_spec.loader.exec_module(sb)
+        sb_src = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
+        self.assertNotIn("carousel", sb_src.lower())
+        self.assertIn("_open_context_menu", sb_src)
+
+        starter = sb._default_starter_data()
+        cl_names = {c["name"] for c in starter["clusters"]}
+        self.assertEqual(cl_names, {"Machine & Système", "Projets", "Connaissances & IA"})
+        self.assertLessEqual(len(starter["nodes"]), 8)
+        self.assertNotIn("Projet Alpha", cl_names)
+        self.assertNotIn("Projet Beta", cl_names)
+        self.assertEqual(sb.compute_brain_layouts(starter)["stars"], [])
+
+        b_path = self.troot / "sb_v2.json"
+        empty_notes = self.troot / "sb_v2_notes"
+        empty_notes.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1", "PROJECT_K_SECOND_BRAIN_PATH": str(b_path)}, clear=False):
+            st = sb.SecondBrainStore(brain_path=b_path, notes_dir=empty_notes, kanban_path=self.troot / "none_kb.json")
+            new_cl = st.add_cluster("Projet Gamma")
+            self.assertEqual(new_cl["name"], "Projet Gamma")
+            n_a = st.add_node("Idée A", "Projet Gamma", content="Contenu A", create_markdown=False)
+            n_b = st.add_node("Idée B", "Projet Gamma", content="Contenu B", create_markdown=False)
+            n_c = st.add_node("Idée C", "Connaissances & IA", content="Contenu C", create_markdown=False)
+            self.assertTrue(st.add_edge(n_a["id"], n_c["id"]))
+            self.assertTrue(st.move_node_to_cluster(n_c["id"], new_cl["id"]))
+            self.assertTrue(st.set_node_custom_pos(n_b["id"], (1.5, 2.0, -0.5)))
+            lay = sb.compute_brain_layouts(st.build_graph())
+            self.assertEqual(lay["nodes"][n_b["id"]]["planetary"], (1.5, 2.0, -0.5))
+            st.reset_custom_positions()
+            self.assertNotEqual(sb.compute_brain_layouts(st.build_graph())["nodes"][n_b["id"]]["planetary"], (1.5, 2.0, -0.5))
+
+            merged = st.merge_nodes(n_a["id"], n_b["id"])
+            self.assertIsNotNone(merged)
+            self.assertIn("Contenu A", merged["content"])
+            self.assertIn("Contenu B", merged["content"])
+            g_after = st.build_graph()
+            ids_after = {str(n["id"]) for n in g_after["nodes"]}
+            self.assertNotIn(n_a["id"], ids_after)
+            self.assertIn(n_b["id"], ids_after)
+            self.assertTrue(any({e["src"], e["dst"]} == {n_b["id"], n_c["id"]} for e in g_after["edges"]))
+            self.assertTrue(st.remove_edge(n_b["id"], n_c["id"]))
+            self.assertTrue(st.delete_node(n_c["id"]))
+
+            win3d = sb.SpatialRoomWindow(standalone=False, store=st)
+            try:
+                self.assertEqual(win3d._set_tool_mode("link"), "link")
+                self.assertEqual(win3d._set_tool_mode("merge"), "merge")
+                self.assertEqual(win3d._set_tool_mode("select"), "select")
+                win3d.locked = True
+                win3d._settle_now()
+                self.assertEqual(win3d._tick_id, 0)
+            finally:
+                win3d.destroy()
+
+    def test_notify_agent_avatar_brain_ai_animations_and_annual_clock(self) -> None:
+        import importlib.util
+        import json as _json
+        import math
+        import os
+
+        # 1. Notifications : bouton "+ tester" retiré, CSS arrondi moderne synchronisé au thème
+        n_spec = importlib.util.spec_from_file_location(
+            "pk_notify_rework_t", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py")
+        )
+        assert n_spec and n_spec.loader
+        nmod = importlib.util.module_from_spec(n_spec)
+        n_spec.loader.exec_module(nmod)
+        exp_n = self.troot / "exp_notify_rw"
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_notify_rw.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_n,
+            dry_run=True,
+        )
+        te.set_active_theme("monochrome-wireframe")
+        te.set_window_rounding_mode("rounded", reload=False)
+        css_n = nmod._build_notify_css(te)
+        self.assertIn("border-radius: 12px;", css_n)
+        self.assertIn("border-radius: 7px;", css_n)
+        st_n = nmod.NotificationStore(state_path=self.troot / "n_rw.json", persist=False)
+        cwin = nmod.NotificationCenterWindow(st_n, theme_engine=te, standalone=False)
+        try:
+            self.assertIn("NOTIFICATIONS", cwin.lbl_title.get_text())
+            labels = []
+
+            def _walk_lbls(w):
+                if isinstance(w, Gtk.Button):
+                    labels.append(w.get_label() or "")
+                if isinstance(w, Gtk.Container):
+                    for ch in w.get_children():
+                        _walk_lbls(ch)
+
+            _walk_lbls(cwin)
+            self.assertFalse(any("tester" in lb.lower() for lb in labels))
+        finally:
+            cwin.destroy()
+
+        # 2. Agent IA : fenêtre flottante déplaçable unique (zéro double bordure .pk-hud-shell)
+        from app.pk_agent import AgentWindow, compute_agent_window_xy
+
+        tx, ty = compute_agent_window_xy(1300, 820, mon_w=1440, mon_h=900, win_w=460, win_h=560)
+        self.assertGreaterEqual(tx, 12)
+        self.assertGreaterEqual(ty, 48)
+        self.assertLessEqual(tx + 460, 1440)
+        self.assertLessEqual(ty + 560, 900)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            agw = AgentWindow(theme_engine=te, standalone=False)
+            try:
+                self.assertFalse(agw._hud_mode)
+                nested_hud = []
+
+                def _walk_cls(w):
+                    if w.get_style_context().has_class("pk-hud-shell"):
+                        nested_hud.append(w)
+                    if isinstance(w, Gtk.Container):
+                        for ch in w.get_children():
+                            _walk_cls(ch)
+
+                _walk_cls(agw.body_box)
+                self.assertEqual(nested_hud, [])
+            finally:
+                agw.destroy()
+
+        # 3. Avatar : masquage sans téléportation + ignoré par Super+Flèches
+        av_spec = importlib.util.spec_from_file_location(
+            "pk_av_mask_t", str(REPO_ROOT / "overlay-os" / "avatar" / "pk-avatar.py")
+        )
+        assert av_spec and av_spec.loader
+        av = importlib.util.module_from_spec(av_spec)
+        av_spec.loader.exec_module(av)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            avw = av.CyberAvatarWindow(theme_engine=te, standalone=False)
+            try:
+                avw.set_masked(True)
+                self.assertTrue(avw._masked)
+                avw.set_masked(False)
+                self.assertFalse(avw._masked)
+            finally:
+                avw.destroy()
+
+        hw_spec = importlib.util.spec_from_file_location(
+            "pk_hw_ign_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py")
+        )
+        assert hw_spec and hw_spec.loader
+        hw = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(hw)
+        self.assertTrue(hw.is_ignorable_overlay_window({"title": "PROJECT_K // AVATAR", "class": "pk-avatar.py"}))
+        self.assertFalse(hw.is_ignorable_overlay_window({"title": "Terminal", "class": "kitty"}))
+
+        # 4. Second Cerveau 3D : taille proportionnelle, sous-nœuds compacts, export IA & outils Agent
+        sb_spec = importlib.util.spec_from_file_location(
+            "pk_sb_ai_t", str(REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py")
+        )
+        assert sb_spec and sb_spec.loader
+        sb = importlib.util.module_from_spec(sb_spec)
+        sb_spec.loader.exec_module(sb)
+        self.assertGreater(
+            sb.compute_node_visual_radius("node", 5, 6.0),
+            sb.compute_node_visual_radius("node", 0, 6.0),
+        )
+        self.assertGreater(
+            sb.compute_node_visual_radius("cluster", 6, 6.0),
+            sb.compute_node_visual_radius("cluster", 1, 6.0),
+        )
+        bp = self.troot / "sb_ai_ctx.json"
+        empty_n = self.troot / "sb_ai_notes"
+        empty_n.mkdir(exist_ok=True)
+        # Migration douce de l'ancien starter uniquement si 100% starter
+        bp.write_text(
+            _json.dumps({
+                "clusters": [{"id": "cl_projet_alpha", "name": "Projet Alpha", "color_slot": 0}],
+                "nodes": [{"id": "n_a", "title": "Arch", "cluster_id": "cl_projet_alpha", "source": "starter", "content": ""}],
+                "edges": [],
+                "objectives": [],
+                "prefs": {},
+            }),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1", "PROJECT_K_SECOND_BRAIN_PATH": str(bp)}, clear=False):
+            st_b = sb.SecondBrainStore(brain_path=bp, notes_dir=empty_n, kanban_path=self.troot / "no_kb.json")
+            g_mig = st_b.build_graph()
+            self.assertNotIn("cl_projet_alpha", {c["id"] for c in g_mig["clusters"]})
+            parent = g_mig["nodes"][0]
+            kid = st_b.add_node("Sous-fiche", "Machine & Système", content="Détail matériel", create_markdown=False, parent_id=parent["id"])
+            g_sub = st_b.build_graph()
+            lay = sb.compute_brain_layouts(g_sub)
+            p_pos = lay["nodes"][parent["id"]]["planetary"]
+            k_pos = lay["nodes"][kid["id"]]["planetary"]
+            dist_pk = math.sqrt(sum((a - b) ** 2 for a, b in zip(p_pos, k_pos)))
+            self.assertLess(dist_pk, 1.0)
+            ctx_txt = st_b.export_ai_context()
+            self.assertIn("Machine & Système", ctx_txt)
+            self.assertIn("Sous-fiche", ctx_txt)
+
+            from app.ai_agent import ProjectKAIAgent
+            from app.storage_engine import StorageEngine
+
+            se = StorageEngine(config_path=te.config_path)
+            ag = ProjectKAIAgent(te, se)
+            sys_ctx = ag._build_system_context()
+            self.assertIn("BASE DE CONNAISSANCES", sys_ctx)
+            self.assertIn("Sous-fiche", sys_ctx)
+            up = ag.execute_tool("upsert_brain_node", {"title": "Préférence Audio", "cluster": "Machine & Système", "content": "Casque USB"})
+            self.assertTrue(up["ok"])
+            rd = ag.execute_tool("read_second_brain", {"query": "casque"})
+            self.assertTrue(rd["ok"] and len(rd["nodes"]) == 1)
+
+        # 5. Horloge : mémos annuels récurrents + onglet Importants (sans Chronomètre)
+        from datetime import datetime as _dt
+
+        cal_p = self.troot / "cal_annual.json"
+        cst = CalendarStore(cal_p)
+        cst.add_event("2026-07-14", "Fête annuelle", yearly=True, important=True)
+        self.assertEqual(len(cst.get_day("2026-07-14")), 1)
+        self.assertEqual(len(cst.get_day("2027-07-14")), 1)
+        self.assertIn(14, cst.get_month_marked_days(2028, 7))
+        cst.toggle_event("2026-07-14", 0)
+        self.assertTrue(cst.get_day("2026-07-14")[0]["done"])
+        self.assertFalse(cst.get_day("2027-07-14")[0]["done"])
+        imps = cst.list_important_events(today=_dt(2026, 7, 10))
+        self.assertEqual(len(imps), 1)
+        self.assertEqual(imps[0]["days_until"], 4)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            c_win = ClockWindow(calendar_path=cal_p, theme_engine=te, standalone=False, start_timer=False)
+            try:
+                self.assertIn("imp", c_win._tab_btns)
+                self.assertEqual(c_win._tab_btns["imp"].get_label(), "Importants")
+                self.assertNotIn("sw", c_win._tab_btns)
+            finally:
+                c_win.destroy()
+
+        # 6. Barre supérieure : mini gestionnaire filtré sur le bureau actif
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_tasks_t", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+        sample_clients = [
+            {"address": "0x1", "title": "Kitty", "class": "kitty", "mapped": True, "workspace": {"id": 1, "name": "1"}},
+            {"address": "0x2", "title": "Zen", "class": "zen", "mapped": True, "workspace": {"id": 2, "name": "2"}},
+            {"address": "0x3", "title": "Notes", "class": "pk_notes", "mapped": True, "workspace": {"id": -99, "name": "special:minimized"}},
+            {"address": "0x4", "title": "PROJECT_K // AVATAR", "class": "pk-avatar.py", "mapped": True, "workspace": {"id": 1, "name": "1"}},
+        ]
+        ws1 = bar_mod.filter_workspace_tasks(sample_clients, 1, {"0x3": 1}, active_addr="0x1")
+        self.assertEqual([t["address"] for t in ws1], ["0x1", "0x3"])
+        self.assertTrue(ws1[0]["active"] and ws1[1]["minimized"])
+        ws2 = bar_mod.filter_workspace_tasks(sample_clients, 2, {"0x3": 1}, active_addr="0x2")
+        self.assertEqual([t["address"] for t in ws2], ["0x2"])
+
+        # 7. Wofi (flèche ▸ + transparence synchronisée) & noms .desktop simplifiés
+        wofi_cfg = (REPO_ROOT / "overlay-os" / "wofi" / "config").read_text(encoding="utf-8")
+        self.assertIn("prompt=▸", wofi_cfg)
+        self.assertIn("pre_display_cmd=", wofi_cfg)
+        te.set_opacity(0.30)
+        wofi_css = (exp_n / "overlay-os" / "wofi" / "style.css").read_text(encoding="utf-8")
+        self.assertIn("0.30", wofi_css)
+        self.assertIn("0.26", wofi_css)  # 0.30 * 0.85 = 0.255 -> 0.26 (plus clampé à 0.55)
+        inst_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("Name=Fichiers · K", inst_sh)
+        self.assertIn("Terminal · K", inst_sh)
+        self.assertNotIn("Project_K Central Core", inst_sh)
+
+        # 8. App Finder (journal à droite + barre de progression) & pin = false global
+        from app.pk_store import StoreWindow, parse_install_progress
+
+        self.assertAlmostEqual(parse_install_progress("(3/10) installing steam"), 0.3, places=2)
+        self.assertAlmostEqual(parse_install_progress("downloading 75%"), 0.75, places=2)
+        self.assertIsNone(parse_install_progress("simple log line"))
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            stw = StoreWindow(theme_engine=te, standalone=False)
+            try:
+                self.assertTrue(hasattr(stw, "log_panel"))
+                self.assertTrue(hasattr(stw, "progress_bar"))
+            finally:
+                stw.destroy()
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn("pin = false", lua_txt)
+
+    def test_avatar_region_agent_settings_notify_icons_and_walld(self) -> None:
+        import importlib.util
+        import os
+        from unittest import mock
+
+        import cairo
+
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_round2.json",
+            themes_dir=REPO_ROOT / "themes",
+            export_root=self.troot / "exp_round2",
+            dry_run=True,
+        )
+
+        # 1. Avatar IA : région d'entrée restaurée explicitement après démasquage
+        av_spec = importlib.util.spec_from_file_location(
+            "pk_avatar_reg_t", str(REPO_ROOT / "overlay-os" / "avatar" / "pk-avatar.py")
+        )
+        assert av_spec and av_spec.loader
+        av_mod = importlib.util.module_from_spec(av_spec)
+        av_spec.loader.exec_module(av_mod)
+        av_win = av_mod.CyberAvatarWindow(theme_engine=te, standalone=False)
+        try:
+            self.assertTrue(av_win._input_region_active)
+            av_win.set_masked(True)
+            self.assertFalse(av_win._input_region_active)
+            av_win.set_masked(False)
+            self.assertTrue(av_win._input_region_active)
+        finally:
+            av_win.destroy()
+
+        # 2. Agent IA : page Paramètres dédiée + en-tête allégé
+        from app.ai_agent import ProjectKAIAgent
+        from app.pk_agent import AgentWindow
+        from app.storage_engine import StorageEngine
+
+        se = StorageEngine(config_path=te.config_path)
+        ag = ProjectKAIAgent(te, se)
+        ag_win = AgentWindow(theme_engine=te, storage_engine=se, ai_agent=ag, standalone=False)
+        try:
+            self.assertTrue(hasattr(ag_win, "btn_settings"))
+            self.assertIsNotNone(ag_win.view_stack.get_child_by_name("settings"))
+            self.assertEqual(ag_win.view_stack.get_visible_child_name(), "chat")
+            ag_win._toggle_settings_view()
+            self.assertEqual(ag_win.view_stack.get_visible_child_name(), "settings")
+            ag_win._toggle_settings_view()
+            self.assertEqual(ag_win.view_stack.get_visible_child_name(), "chat")
+            for attr in ("btn_model", "btn_connect", "btn_voice_set", "btn_tts", "sw_swarm", "btn_brain", "_btn_clear"):
+                w = getattr(ag_win, attr)
+                self.assertIsNotNone(w.get_parent(), f"{attr} should be attached inside settings page")
+        finally:
+            ag_win.destroy()
+
+        # 3. Notifications & barre : petits boutons icônes Cairo vectoriels (bell/bell_off/trash/close)
+        n_spec = importlib.util.spec_from_file_location(
+            "pk_notify_ico_t", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py")
+        )
+        assert n_spec and n_spec.loader
+        n_mod = importlib.util.module_from_spec(n_spec)
+        n_spec.loader.exec_module(n_mod)
+        n_store = n_mod.NotificationStore(state_path=self.troot / "notif_ico.json", persist=False)
+        cwin = n_mod.NotificationCenterWindow(n_store, theme_engine=te, standalone=False)
+        try:
+            self.assertIsInstance(cwin._ico_dnd, n_mod._NotifyIcon)
+            self.assertIsNone(cwin.btn_dnd.get_label())
+            self.assertIn("NOTIFICATIONS", cwin.lbl_title.get_text())
+            self.assertEqual(cwin._ico_dnd.kind, "bell")
+            n_store.set_dnd(True)
+            cwin.refresh()
+            self.assertEqual(cwin._ico_dnd.kind, "bell_off")
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
+            ctx = cairo.Context(surf)
+            cwin._ico_dnd._on_draw(cwin._ico_dnd, ctx)
+        finally:
+            cwin.destroy()
+
+        bar_spec = importlib.util.spec_from_file_location(
+            "pk_bar_ico_t", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py")
+        )
+        assert bar_spec and bar_spec.loader
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+        ico_n = bar_mod.BarVectorIcon("notif", (0.0, 0.94, 1.0), (0.95, 0.95, 0.98))
+        ico_n.set_state(value=3, muted=False)
+        surf_b = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
+        ico_n._on_draw(ico_n, cairo.Context(surf_b))
+        ico_n.set_state(value=0, muted=True)
+        ico_n._on_draw(ico_n, cairo.Context(surf_b))
+
+        # 4. Fond d'écran 0-flicker : pk-walld + reload=False sur changement bureau + règles no_anim
+        import inspect
+
+        wall_p = REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py"
+        wall_spec = importlib.util.spec_from_file_location("pk_wall_d_t", str(wall_p))
+        assert wall_spec and wall_spec.loader
+        wall_mod = importlib.util.module_from_spec(wall_spec)
+        wall_spec.loader.exec_module(wall_mod)
+        ws_src = inspect.getsource(wall_mod.apply_workspace_wallpaper)
+        self.assertIn("reload=False", ws_src)
+        self.assertNotIn("reload=True", ws_src)
+        with mock.patch.dict(os.environ, {"PROJECT_K_WALL_SOCK_PATH": str(self.troot / "wall.sock")}, clear=False):
+            self.assertEqual(wall_mod._walld_sock_path(), self.troot / "wall.sock")
+        self.assertTrue((REPO_ROOT / "native" / "pk-walld.c").is_file())
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
+        self.assertIn("pk-wallpaper", lua_txt)
+        self.assertIn("no_anim = true", lua_txt)
+        self.assertIn("pk-wallpaper", conf_txt)
+        self.assertIn("no_anim on", conf_txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

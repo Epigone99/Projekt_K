@@ -1,0 +1,80 @@
+/* Project_K — Wofi Arrondi Minimaliste (Monochrome / Wireframe) */
+window {
+    margin: 0px;
+    border: 1px solid rgba(255, 255, 255, 0.76);
+    border-radius: 12px;
+    background-color: rgba(8, 8, 10, 0.90);
+    font-family: monospace;
+    font-size: 13px;
+    color: #f4f4f5;
+    box-shadow: none;
+}
+#outer-box {
+    margin: 14px 16px;
+    border: none;
+    background-color: transparent;
+}
+#inner-box {
+    margin: 0px;
+    border: none;
+    background-color: transparent;
+}
+#scroll {
+    margin: 0px;
+    border: none;
+    background-color: transparent;
+}
+#scroll scrollbar {
+    background-color: transparent;
+    border: none;
+}
+#scroll scrollbar slider {
+    min-width: 3px;
+    border-radius: 2px;
+    background-color: rgba(255, 255, 255, 0.35);
+    border: none;
+}
+#input {
+    margin: 0px 0px 10px 0px;
+    padding: 10px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.56);
+    border-radius: 8px;
+    color: #f4f4f5;
+    background-image: none;
+    background-color: rgba(14, 14, 18, 0.74);
+    box-shadow: none;
+}
+#input image {
+    color: #a1a1aa;
+    margin-right: 6px;
+}
+#entry {
+    padding: 9px 14px;
+    margin: 2px 0px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background-color: transparent;
+    box-shadow: none;
+}
+#entry:selected {
+    background-color: rgba(255, 255, 255, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 7px;
+    color: #f4f4f5;
+    box-shadow: none;
+}
+#img {
+    margin-right: 10px;
+    border-radius: 2px;
+    background-color: transparent;
+}
+#text {
+    margin: 0px 4px;
+    background-color: transparent;
+    color: #f4f4f5;
+}
+#text:selected {
+    background-color: transparent;
+    color: #08080a;
+    font-weight: bold;
+}

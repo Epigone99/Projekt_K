@@ -1,0 +1,26 @@
+{
+  "id": "monochrome-wireframe",
+  "name": "Monochrome / Wireframe",
+  "description": "Noir transparent et lignes blanches/acier ultra-sobres, esthétique terminal industriel pur.",
+  "colors": {
+    "bg_rgb": [9, 9, 12],
+    "panel_rgb": [20, 21, 26],
+    "fg": "#f4f4f5",
+    "fg_muted": "#a1a1aa",
+    "accent": "#ffffff",
+    "accent_secondary": "#71717a",
+    "border": "rgba(255, 255, 255, 0.16)",
+    "border_subtle": "rgba(255, 255, 255, 0.08)",
+    "mode_local": "#d4d4d8",
+    "mode_cloud": "#a1a1aa",
+    "mode_synced": "#ffffff",
+    "danger": "#ef4444",
+    "hypr_active_border": "rgba(ffffffff)",
+    "hypr_inactive_border": "rgba(71717a66)"
+  },
+  "geometry": {
+    "border_radius": 2,
+    "border_width": 1,
+    "font_family": "Monospace"
+  }
+}

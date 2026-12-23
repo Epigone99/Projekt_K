@@ -1,0 +1,26 @@
+{
+  "id": "neon-hud",
+  "name": "Néon / HUD Futuriste",
+  "description": "Transparence sombre avec double lueur néon Cyan électrique (#00f0ff) et Magenta (#ff007f).",
+  "colors": {
+    "bg_rgb": [12, 8, 22],
+    "panel_rgb": [26, 17, 44],
+    "fg": "#f8fafc",
+    "fg_muted": "#cbd5e1",
+    "accent": "#ff007f",
+    "accent_secondary": "#00f0ff",
+    "border": "rgba(0, 240, 255, 0.32)",
+    "border_subtle": "rgba(255, 0, 127, 0.16)",
+    "mode_local": "#cbd5e1",
+    "mode_cloud": "#00f0ff",
+    "mode_synced": "#ff007f",
+    "danger": "#ff2a85",
+    "hypr_active_border": "rgba(00f0ffff) rgba(ff007fff) 45deg",
+    "hypr_inactive_border": "rgba(00f0ff44)"
+  },
+  "geometry": {
+    "border_radius": 0,
+    "border_width": 1,
+    "font_family": "Monospace"
+  }
+}

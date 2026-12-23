@@ -1,0 +1,82 @@
+{
+  "active_theme": "monochrome-wireframe",
+  "window_opacity": 0.9,
+  "show_hidden_files": false,
+  "compartments_root": "~/Project_K_Data",
+  "file_openers": {
+    "default_text": "kitty:nvim",
+    "default_other": "pk-view",
+    "extensions": {
+      ".c": "kitty:nvim",
+      ".h": "kitty:nvim",
+      ".cpp": "kitty:nvim",
+      ".hpp": "kitty:nvim",
+      ".py": "kitty:nvim",
+      ".sh": "kitty:nvim",
+      ".rs": "kitty:nvim",
+      ".js": "kitty:nvim",
+      ".ts": "kitty:nvim",
+      ".json": "kitty:nvim",
+      ".md": "kitty:nvim",
+      ".txt": "kitty:nvim",
+      ".pdf": "pk-view",
+      ".docx": "pk-view",
+      ".odt": "pk-view",
+      ".png": "pk-view",
+      ".jpg": "pk-view",
+      ".jpeg": "pk-view",
+      ".webp": "pk-view",
+      ".gif": "pk-view",
+      ".svg": "pk-view",
+      ".bmp": "pk-view",
+      ".csv": "pk-view",
+      ".tsv": "pk-view",
+      ".kdbx": "pk-vault",
+      ".mp4": "mpv --no-border",
+      ".mkv": "mpv --no-border",
+      ".mp3": "mpv --no-border",
+      ".wav": "mpv --no-border"
+    },
+    "files": {}
+  },
+  "cloud_backend": {
+    "type": "hybrid_rclone",
+    "machine_name": "ProjectK",
+    "rclone_bin": "~/.local/bin/rclone",
+    "rclone_remote": "gdrive",
+    "gdrive_mount_dir": "~/GoogleDrive",
+    "remote_vault_dir": "Project_K_Vault",
+    "fallback_vault_dir": "~/.local/share/project_k/cloud_vault",
+    "encryption_enabled": true,
+    "server_host": ""
+  },
+  "ai": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "api_key": "",
+    "ollama_url": "http://127.0.0.1:11434",
+    "openai_base_url": "https://api.openai.com/v1",
+    "require_confirmation_for_critical": true
+  },
+  "network_targets": [],
+  "hud": {
+    "lol_fastswitch_enabled": false,
+    "lol_mode": "efibootmgr",
+    "lol_windows_bootnum": "0001",
+    "lol_moonlight_host": "",
+    "lol_moonlight_app": "Desktop"
+  },
+  "deployed_browser_profiles": [],
+  "compartments": [
+    {
+      "id": "home",
+      "name": "home",
+      "path": "~",
+      "is_file": false,
+      "default_mode": "local",
+      "description": "Dossier personnel de la machine (~)"
+    }
+  ],
+  "hpaned_position": 175,
+  "vpaned_position": 521
+}

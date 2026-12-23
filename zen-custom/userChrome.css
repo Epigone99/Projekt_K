@@ -1,0 +1,106 @@
+@import url("theme-vars.css");
+@import url("zen-themes.css");
+
+/* ══════════════════════════════════════════════════════════════════════
+   PROJECT_K — ZEN BROWSER & FIREFOX ZERO-BAR TRANSPARENT THEME
+   ══════════════════════════════════════════════════════════════════════ */
+
+:root,
+#main-window,
+#browser,
+#appcontent,
+#zen-main-app-wrapper,
+#zen-appcontent-wrapper {
+    background-color: var(--pk-bg-rgba) !important;
+    color: var(--pk-fg) !important;
+    font-family: monospace !important;
+}
+
+/* Barres & onglets verticaux Zen / Firefox contenus proprement sans déborder en plein écran */
+#navigator-toolbox,
+#TabsToolbar,
+#nav-bar,
+#zen-sidebar-box,
+#tabs-newtab-button,
+#new-tab-button {
+    background-color: var(--pk-panel-rgba) !important;
+    color: var(--pk-fg) !important;
+    border-color: var(--pk-border) !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}
+
+#main-window,
+#zen-main-app-wrapper,
+#navigator-toolbox,
+#zen-sidebar-box {
+    min-height: 0 !important;
+    box-sizing: border-box !important;
+}
+
+#navigator-toolbox,
+#zen-sidebar-box {
+    max-height: 100vh !important;
+    overflow: hidden !important;
+}
+
+#zen-main-app-wrapper,
+#tabbrowser-tabpanels,
+browser {
+    background-color: var(--pk-bg-rgba, #090a0d) !important;
+}
+
+#tabbrowser-tabs {
+    background-color: var(--pk-panel-rgba) !important;
+    color: var(--pk-fg) !important;
+    border-color: var(--pk-border) !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    max-height: 100% !important;
+    overflow-y: auto !important;
+}
+
+/* Mode compact optionnel : uniquement sur la barre de navigation/favoris secondaire */
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper,
+#PersonalToolbar:not([customizing]) {
+    background-color: var(--pk-panel-rgba) !important;
+    color: var(--pk-fg) !important;
+    border-bottom: 1px solid var(--pk-border) !important;
+    opacity: 0;
+    max-height: 0;
+    overflow: hidden;
+    transition: opacity 0.16s ease-in-out, max-height 0.16s ease-in-out !important;
+}
+
+/* Révélation interactive au survol ou au focus clavier (Ctrl+L) */
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper:hover,
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper:focus-within,
+#PersonalToolbar:hover,
+#PersonalToolbar:focus-within,
+#navigator-toolbox:hover,
+#navigator-toolbox:focus-within,
+#TabsToolbar:hover,
+#nav-bar:hover,
+#nav-bar:focus-within,
+#urlbar[focused],
+#urlbar[focused="true"],
+#urlbar[breakout-extend],
+#urlbar[breakout-extend="true"] {
+    opacity: 1 !important;
+    max-height: 100vh !important;
+    visibility: visible !important;
+}
+
+#urlbar,
+#urlbar-background {
+    background-color: var(--pk-panel-rgba) !important;
+    color: var(--pk-fg) !important;
+    border: 1px solid var(--pk-accent) !important;
+    border-radius: var(--pk-radius) !important;
+}
+
+.tabbrowser-tab[selected="true"] .tab-background {
+    background-color: var(--pk-panel-rgba) !important;
+    border: 1px solid var(--pk-accent) !important;
+    border-radius: var(--pk-radius) !important;
+}

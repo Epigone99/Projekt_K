@@ -1,0 +1,26 @@
+{
+  "id": "cosmic-telemetry",
+  "name": "Cosmic Telemetry // Space Cyberpunk",
+  "description": "Obsidienne spatiale profonde, vecteurs cyan orbital (#38bdf8) et signaux vermillon (#ff4b2b), inspiration télémétrie & grandeur monumentale.",
+  "colors": {
+    "bg_rgb": [6, 8, 12],
+    "panel_rgb": [15, 20, 29],
+    "fg": "#e8edf3",
+    "fg_muted": "#6b7b8d",
+    "accent": "#38bdf8",
+    "accent_secondary": "#ff4b2b",
+    "border": "rgba(56, 189, 248, 0.20)",
+    "border_subtle": "rgba(148, 163, 184, 0.10)",
+    "mode_local": "#94a3b8",
+    "mode_cloud": "#38bdf8",
+    "mode_synced": "#ff4b2b",
+    "danger": "#ff3b30",
+    "hypr_active_border": "rgba(38bdf8dd) rgba(ff4b2bcc) 45deg",
+    "hypr_inactive_border": "rgba(30415666)"
+  },
+  "geometry": {
+    "border_radius": 1,
+    "border_width": 1,
+    "font_family": "JetBrains Mono"
+  }
+}

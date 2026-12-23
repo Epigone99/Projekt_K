@@ -1,0 +1,26 @@
+{
+  "id": "obsidian-slate",
+  "name": "Obsidian Slate / Gris & Noir",
+  "description": "Noir pur et nuances gris acier minimalistes, sobriété architecturale.",
+  "colors": {
+    "bg_rgb": [7, 8, 10],
+    "panel_rgb": [19, 21, 26],
+    "fg": "#e5e7eb",
+    "fg_muted": "#6b7280",
+    "accent": "#9ca3af",
+    "accent_secondary": "#4b5563",
+    "border": "rgba(156, 163, 175, 0.18)",
+    "border_subtle": "rgba(107, 114, 128, 0.10)",
+    "mode_local": "#9ca3af",
+    "mode_cloud": "#6b7280",
+    "mode_synced": "#d1d5db",
+    "danger": "#ef4444",
+    "hypr_active_border": "rgba(9ca3afff)",
+    "hypr_inactive_border": "rgba(37415166)"
+  },
+  "geometry": {
+    "border_radius": 2,
+    "border_width": 1,
+    "font_family": "Monospace"
+  }
+}

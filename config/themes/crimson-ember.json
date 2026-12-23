@@ -1,0 +1,26 @@
+{
+  "id": "crimson-ember",
+  "name": "Crimson Ember / Rouge-Orange & Noir",
+  "description": "Noir profond et lignes rouge-orange incandescentes, contraste thermique futuriste.",
+  "colors": {
+    "bg_rgb": [9, 7, 9],
+    "panel_rgb": [22, 16, 18],
+    "fg": "#f5e9e6",
+    "fg_muted": "#a8877f",
+    "accent": "#ff4d1a",
+    "accent_secondary": "#ff8533",
+    "border": "rgba(255, 77, 26, 0.24)",
+    "border_subtle": "rgba(255, 133, 51, 0.12)",
+    "mode_local": "#ff7043",
+    "mode_cloud": "#ffab40",
+    "mode_synced": "#ff4d1a",
+    "danger": "#ff1744",
+    "hypr_active_border": "rgba(ff4d1aff) rgba(ff8533ff) 45deg",
+    "hypr_inactive_border": "rgba(6b281866)"
+  },
+  "geometry": {
+    "border_radius": 2,
+    "border_width": 1,
+    "font_family": "Monospace"
+  }
+}

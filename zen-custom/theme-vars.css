@@ -1,0 +1,12 @@
+/* Project_K — Zen Browser Theme Sync (Monochrome / Wireframe) */
+:root {
+    --pk-bg-rgba: rgba(8, 8, 10, 0.90);
+    --pk-panel-rgba: rgba(14, 14, 18, 0.96);
+    --pk-fg: #f4f4f5;
+    --pk-muted: #a1a1aa;
+    --pk-accent: #ffffff;
+    --pk-accent-secondary: #71717a;
+    --pk-border: rgba(255, 255, 255, 0.38);
+    --pk-danger: #ef4444;
+    --pk-radius: 2px;
+}

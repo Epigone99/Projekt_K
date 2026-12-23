@@ -1,0 +1,1494 @@
+#!/usr/bin/env python3
+"""
+pkctl — Contrôleur Central en Ligne de Commande de Project_K.
+Pilote l'application centrale, les thèmes, la transparence, la configuration JSON,
+le stockage hybride chiffré (LOCAL / SYNC / CLOUD), les associations d'ouverture,
+les cibles réseau SSH/LAN et l'Agent IA avec confirmations par identifiant.
+"""
+
+import argparse
+import getpass
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+class _UnloadedError(Exception):
+    pass
+
+
+ProjectKAIAgent: Any = None
+StorageEngine: Any = None
+ThemeEngine: Any = None
+STATE_PATH: Any = None
+VaultLockedError: Any = _UnloadedError
+default_settings_dict: Any = None
+locked_read_json: Any = None
+
+if TYPE_CHECKING:
+    from app.ai_agent import ProjectKAIAgent
+    from app.storage_engine import StorageEngine
+    from app.theme_engine import ThemeEngine
+
+
+def _emit(data: Dict[str, Any], json_output: bool, human_lines: Optional[List[str]] = None) -> None:
+    if json_output:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    elif human_lines is not None:
+        for line in human_lines:
+            print(line)
+
+
+def _sanitize_ai_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(cfg)
+    has_key = bool(out.pop("api_key", ""))
+    out.pop("openai_api_key", None)
+    out["has_api_key"] = has_key
+    return out
+
+
+def _read_password(explicit: Optional[str], use_stdin: bool, prompt_text: str) -> str:
+    if explicit is not None:
+        return explicit
+    if use_stdin or not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        return line.rstrip("\r\n")
+    return getpass.getpass(prompt_text)
+
+
+def _dot_get(data: Dict[str, Any], key: str) -> Any:
+    cur: Any = data
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            raise KeyError(f"Clé de configuration introuvable: {key}")
+        cur = cur[part]
+    return cur
+
+
+def _dot_try_get(data: Dict[str, Any], key: str) -> tuple[bool, Any]:
+    cur: Any = data
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _parse_config_value(raw: str, existing_found: bool, existing_val: Any) -> Any:
+    if existing_found and isinstance(existing_val, str):
+        return raw
+    low = raw.strip().lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "none"):
+        return None
+    if (raw.startswith("{") and raw.endswith("}")) or (raw.startswith("[") and raw.endswith("]")):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+    try:
+        if "." not in raw and "e" not in low:
+            return int(raw)
+    except ValueError:
+        pass
+    try:
+        val = float(raw)
+        if not (math.isnan(val) or math.isinf(val)):
+            return val
+    except ValueError:
+        pass
+    return raw
+
+
+def _launch_module(
+    script_path: Path,
+    args: argparse.Namespace,
+    label: str,
+    extra_args: Optional[List[str]] = None,
+) -> int:
+    tail = list(extra_args or [])
+    if getattr(args, "check", False) or getattr(args, "self_test", False) or getattr(args, "foreground", False):
+        cmd = [sys.executable, str(script_path)]
+        mode = "foreground"
+        if getattr(args, "check", False):
+            cmd.append("--check")
+            mode = "check"
+        elif getattr(args, "self_test", False):
+            cmd.append("--self-test")
+            mode = "self-test"
+        cmd.extend(tail)
+        if args.json_output:
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            _emit(
+                {
+                    "ok": proc.returncode == 0,
+                    "mode": mode,
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout.strip(),
+                    "stderr": proc.stderr.strip(),
+                },
+                True,
+            )
+            return proc.returncode
+        proc = subprocess.run(cmd)
+        return proc.returncode
+
+    proc = subprocess.Popen([sys.executable, str(script_path), *tail])
+    _emit(
+        {"ok": True, "launched": True, "pid": proc.pid, "mode": "background"},
+        args.json_output,
+        [f"{label} lancée."],
+    )
+    return 0
+
+
+def cmd_app(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "main.py", args, "Application Centrale Project_K")
+
+
+def cmd_hub(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_hub.py", args, "Hub d'Applications Project_K")
+
+
+def cmd_perf(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_perf.py", args, "Télémétrie Performances Project_K")
+
+
+def cmd_term(args: argparse.Namespace) -> int:
+    extra = ["--cwd", str(args.cwd)] if getattr(args, "cwd", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_term.py", args, "Terminal Project_K", extra_args=extra)
+
+
+def cmd_browser(args: argparse.Namespace) -> int:
+    if not getattr(args, "self_test", False) and not getattr(args, "check", False):
+        env = dict(os.environ)
+        env.setdefault("MOZ_ENABLE_WAYLAND", "1")
+        extra = [args.url] if getattr(args, "url", None) else []
+        zen_bin = shutil.which("zen-browser") or shutil.which("zen")
+        if zen_bin:
+            return subprocess.run([zen_bin, *extra], env=env).returncode
+        if shutil.which("flatpak"):
+            chk = subprocess.run(["flatpak", "info", "app.zen_browser.zen"], capture_output=True)
+            if chk.returncode == 0:
+                return subprocess.run(["flatpak", "run", "app.zen_browser.zen", *extra], env=env).returncode
+    extra_b = [args.url] if getattr(args, "url", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_browser.py", args, "Navigateur Minimaliste Project_K", extra_args=extra_b)
+
+
+def cmd_vault(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_vault.py", args, "Project_K Vault (.pkv AES-256 / .kdbx)")
+
+
+def cmd_vault_bridge(args: argparse.Namespace) -> int:
+    cmd = [sys.executable, str(PROJECT_ROOT / "app" / "pk_vault_bridge.py")]
+    if getattr(args, "check", False) or getattr(args, "self_test", False):
+        cmd.append("--self-test")
+    else:
+        if getattr(args, "install_manifest", False):
+            cmd.append("--install-manifest")
+        if getattr(args, "package_xpi", False):
+            cmd.append("--package-xpi")
+        if getattr(args, "out_dir", None):
+            cmd.extend(["--out-dir", str(args.out_dir)])
+        if getattr(args, "manifest_dir", None):
+            cmd.extend(["--manifest-dir", str(args.manifest_dir)])
+        if getattr(args, "dry_run", False):
+            cmd.append("--dry-run")
+        if getattr(args, "ping", False):
+            cmd.append("--ping")
+    if args.json_output:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        _emit(
+            {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stdout": proc.stdout.strip(),
+                "stderr": proc.stderr.strip(),
+            },
+            True,
+        )
+        return proc.returncode
+    return subprocess.run(cmd).returncode
+
+
+def cmd_notes(args: argparse.Namespace) -> int:
+    extra = ["--dir", str(args.dir)] if getattr(args, "dir", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_notes.py", args, "Notes & Tâches Project_K", extra_args=extra)
+
+
+def cmd_kanban(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_kanban.py", args, "Kanban Project_K")
+
+
+def cmd_clock(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_clock.py", args, "Calendrier & Pomodoro Project_K")
+
+
+def cmd_devtools(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_devtools.py", args, "DevTools & Crypto Project_K")
+
+
+def cmd_nettools(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_nettools.py", args, "Réseau & Diagnostics Project_K")
+
+
+def cmd_calc(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_calc.py", args, "Calculatrice & Convertisseur Project_K")
+
+
+def cmd_color(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_color.py", args, "Studio Couleur & WCAG Project_K")
+
+
+def cmd_media(args: argparse.Namespace) -> int:
+    extra = [str(args.path)] if getattr(args, "path", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_media.py", args, "Lecteur Audio Project_K", extra_args=extra)
+
+
+def cmd_archive(args: argparse.Namespace) -> int:
+    extra = [str(args.path)] if getattr(args, "path", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_archive.py", args, "Gestionnaire d'Archives Project_K", extra_args=extra)
+
+
+def cmd_store(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "app" / "pk_store.py", args, "Finder IA d'Applications Project_K")
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    extra: List[str] = []
+    if getattr(args, "prompt", None):
+        extra.extend(["--prompt", str(args.prompt)])
+    if getattr(args, "voice", False):
+        extra.append("--voice")
+    return _launch_module(PROJECT_ROOT / "app" / "pk_agent.py", args, "Agent IA Cyberpunk Project_K", extra_args=extra)
+
+
+def cmd_viewer(args: argparse.Namespace) -> int:
+    extra = [str(args.file)] if getattr(args, "file", None) else []
+    return _launch_module(PROJECT_ROOT / "app" / "pk_viewer.py", args, "Visionneuse Project_K", extra_args=extra)
+
+
+def cmd_hud(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "hud" / "pk-hud.py", args, "HUD Cyberpunk Project_K")
+
+
+def cmd_clipboard(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "clipboard" / "pk-clip.py", args, "Presse-papier Project_K")
+
+
+def cmd_net(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "net" / "pk-net.py", args, "Centre Réseau & Bluetooth Project_K")
+
+
+def cmd_audio(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "audio" / "pk-audio.py", args, "Contrôle Audio Project_K")
+
+
+def cmd_spatial3d(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py", args, "Second Cerveau 3D Project_K")
+
+
+def cmd_power(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "power" / "pk-power.py", args, "Menu Alimentation Project_K")
+
+
+def cmd_welcome(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "welcome" / "pk-welcome.py", args, "Guide Project_K")
+
+
+def cmd_settings(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "settings" / "pk-settings.py", args, "Paramètres OS Project_K")
+
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    script = PROJECT_ROOT / "overlay-os" / "notify" / "pk-notify.py"
+    cmd = [sys.executable, str(script)]
+    if getattr(args, "check", False) or getattr(args, "self_test", False):
+        cmd.append("--self-test")
+    elif getattr(args, "daemon", False):
+        cmd.append("--daemon")
+        if not getattr(args, "foreground", False):
+            proc = subprocess.Popen(cmd)
+            _emit(
+                {"ok": True, "launched": True, "pid": proc.pid, "mode": "daemon"},
+                args.json_output,
+                ["Démon Project_K Notify lancé."],
+            )
+            return 0
+    else:
+        if getattr(args, "center", False):
+            cmd.append("--center")
+        if getattr(args, "history", False):
+            cmd.append("--history")
+        if getattr(args, "status", False):
+            cmd.append("--status")
+        if getattr(args, "dnd", None) is not None:
+            cmd.extend(["--dnd", str(args.dnd)])
+        if getattr(args, "dismiss_all", False):
+            cmd.append("--dismiss-all")
+        if getattr(args, "clear", False):
+            cmd.append("--clear")
+        summary = getattr(args, "summary", None)
+        if summary:
+            cmd.extend(["--send", str(summary)])
+            if getattr(args, "body", None):
+                cmd.append(str(args.body))
+            if getattr(args, "app", None):
+                cmd.extend(["--app", str(args.app)])
+            if getattr(args, "urgency", None):
+                cmd.extend(["--urgency", str(args.urgency)])
+            if getattr(args, "timeout", None) is not None:
+                cmd.extend(["--timeout", str(args.timeout)])
+            if getattr(args, "replaces_id", None):
+                cmd.extend(["--replaces-id", str(args.replaces_id)])
+        if args.json_output:
+            cmd.append("--json")
+
+    if args.json_output:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        out_str = proc.stdout.strip()
+        if out_str.startswith("{"):
+            try:
+                parsed = json.loads(out_str)
+                if isinstance(parsed, dict):
+                    _emit(parsed, True)
+                    return proc.returncode
+            except Exception:
+                pass
+        _emit(
+            {
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "stdout": out_str,
+                "stderr": proc.stderr.strip(),
+            },
+            True,
+        )
+        return proc.returncode
+    return subprocess.run(cmd).returncode
+
+
+def cmd_status(te: ThemeEngine, se: StorageEngine, ai: ProjectKAIAgent, json_output: bool) -> int:
+    theme = te.get_active_theme()
+    opacity = te.get_opacity()
+    bstat = se.get_backend_status()
+    ai_cfg = _sanitize_ai_cfg(ai.get_ai_config())
+    comps = se.get_compartments()
+    targets = ai.get_network_targets()
+    pending = ai.list_pending_confirmations()
+
+    payload = {
+        "ok": True,
+        "theme": {"id": theme["id"], "name": theme["name"]},
+        "opacity": opacity,
+        "ai": ai_cfg,
+        "storage": bstat,
+        "compartments": comps,
+        "network_targets_count": len(targets),
+        "pending_confirmations_count": len(pending),
+    }
+    if json_output:
+        _emit(payload, True)
+        return 0
+
+    print("╔══════════════════════════════════════════════════════════════╗")
+    print("║                 PROJECT_K // SYSTEM STATUS                   ║")
+    print("╚══════════════════════════════════════════════════════════════╝")
+    print(f"  Thème actif       : {theme['name']} ({theme['id']})")
+    print(f"  Transparence      : {int(round(opacity * 100))}%")
+    print(f"  Agent IA          : {ai_cfg.get('provider', 'gemini').upper()} ({ai_cfg.get('model')})")
+    print(f"  Stockage Cloud    : Remote={bstat['configured_remote']} | Rclone={'OUI' if bstat['rclone_installed'] else 'MODE COFFRE LOCAL'}")
+    print(f"  Objets Cloud      : {bstat['vault_objects_count']} fichier(s) chiffré(s) | Verrouillé={'NON' if bstat['unlocked'] else 'OUI'}")
+    print(f"  Cibles réseau     : {len(targets)} | Confirmations en attente: {len(pending)}")
+    print("\n  COMPARTIMENTS :")
+    for comp in comps:
+        if comp.get("is_file"):
+            p = Path(comp["path"])
+            items = se.list_directory(p.parent, search_query=p.name) if p.parent.exists() else []
+        else:
+            items = se.list_directory(comp["path"]) if Path(comp["path"]).exists() else []
+        print(f"    {comp.get('icon', '▸')} {comp['name']:<14} ({comp['id']}) — {len(items)} élément(s) [défaut: {comp.get('default_mode', 'local')}]")
+        for it in items[:10]:
+            print(f"       └─ {it['name']:<26} {it['mode_label']}")
+    return 0
+
+
+def _diag_rclone_bin(cloud_cfg: Dict[str, Any]) -> Optional[str]:
+    cfg_bin = cloud_cfg.get("rclone_bin")
+    if cfg_bin:
+        expanded = os.path.expanduser(str(cfg_bin))
+        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+            return expanded
+        found_cfg = shutil.which(expanded)
+        if found_cfg:
+            return found_cfg
+    found = shutil.which("rclone")
+    if found:
+        return found
+    local_bin = Path.home() / ".local" / "bin" / "rclone"
+    if local_bin.exists():
+        return str(local_bin)
+    return None
+
+
+def _diag_rclone_config() -> Optional[Path]:
+    env_cfg = os.environ.get("RCLONE_CONFIG")
+    if env_cfg:
+        return Path(os.path.expanduser(env_cfg)).resolve()
+    default_cfg = Path.home() / ".config" / "rclone" / "rclone.conf"
+    if default_cfg.exists():
+        return default_cfg
+    return None
+
+
+def _diag_storage_backend(settings: Dict[str, Any], state_path: Path, rclone_bin: Optional[str]) -> Dict[str, Any]:
+    cloud_cfg = settings.get("cloud_backend")
+    if not isinstance(cloud_cfg, dict):
+        cloud_cfg = {}
+
+    rclone_cfg = _diag_rclone_config()
+    all_remotes: List[str] = []
+    if rclone_cfg and rclone_cfg.exists():
+        try:
+            for line in rclone_cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if s.startswith("[") and s.endswith("]"):
+                    all_remotes.append(s[1:-1].strip())
+        except Exception:
+            all_remotes = []
+
+    configured_remote = str(cloud_cfg.get("rclone_remote") or "gdrive").strip() or "gdrive"
+    vault_val = (
+        os.environ.get("PROJECT_K_VAULT_DIR")
+        or cloud_cfg.get("fallback_vault_dir")
+        or "~/.local/share/project_k/cloud_vault"
+    )
+    gdrive_val = (
+        os.environ.get("PROJECT_K_GDRIVE_DIR")
+        or cloud_cfg.get("gdrive_mount_dir")
+        or "~/GoogleDrive"
+    )
+    vault_dir = Path(os.path.expanduser(str(vault_val))).resolve()
+    gdrive_dir = Path(os.path.expanduser(str(gdrive_val))).resolve()
+    vault_files = list(vault_dir.rglob("*.pkvault")) if vault_dir.exists() else []
+
+    has_master_pw = False
+    if state_path.exists():
+        try:
+            st = locked_read_json(state_path, dict)
+            has_master_pw = bool(st.get("master_verifier") and st.get("master_salt"))
+        except Exception:
+            has_master_pw = False
+
+    return {
+        "rclone_installed": rclone_bin is not None,
+        "remote_connected": configured_remote in all_remotes,
+        "configured_remote": configured_remote,
+        "all_remotes": all_remotes,
+        "vault_dir": str(vault_dir),
+        "gdrive_dir": str(gdrive_dir),
+        "rclone_config": str(rclone_cfg) if rclone_cfg else None,
+        "vault_objects_count": len(vault_files),
+        "unlocked": False,
+        "has_master_password": has_master_pw,
+    }
+
+
+def _diag_ai_config(settings: Dict[str, Any]) -> Dict[str, Any]:
+    defaults: Dict[str, Any] = {
+        "provider": "gemini",
+        "model": "gemini-2.5-flash",
+        "api_key": "",
+        "ollama_url": "http://127.0.0.1:11434",
+        "openai_base_url": "https://api.openai.com/v1",
+        "require_confirmation_for_critical": True,
+    }
+    existing = settings.get("ai") if isinstance(settings, dict) else None
+    if isinstance(existing, dict):
+        for k, v in existing.items():
+            if v is not None or k not in defaults:
+                defaults[k] = v
+    return _sanitize_ai_cfg(defaults)
+
+
+def cmd_diag(te: ThemeEngine, json_output: bool) -> int:
+    checks: Dict[str, Any] = {}
+    warnings: List[str] = []
+    ok = True
+
+    st_val = os.environ.get("PROJECT_K_STATE_PATH") or STATE_PATH
+    state_path = Path(os.path.expanduser(str(st_val))).resolve()
+
+    checks["python_version"] = sys.version.split()[0]
+    if sys.version_info < (3, 10):
+        ok = False
+        warnings.append("Python >= 3.10 requis")
+
+    # Config JSON validity
+    cfg_valid = True
+    if te.config_path.exists():
+        try:
+            raw = te.config_path.read_text(encoding="utf-8").strip()
+            parsed = json.loads(raw) if raw else {}
+            if not isinstance(parsed, dict):
+                cfg_valid = False
+        except Exception as exc:
+            cfg_valid = False
+            warnings.append(f"settings.json invalide: {exc}")
+    checks["config_valid"] = cfg_valid
+    if not cfg_valid:
+        ok = False
+
+    settings = te.load_settings()
+    cloud_cfg = settings.get("cloud_backend") if isinstance(settings, dict) else None
+    if not isinstance(cloud_cfg, dict):
+        cloud_cfg = {}
+
+    themes = te.list_themes()
+    checks["themes_count"] = len(themes)
+    checks["active_theme"] = te.get_active_theme()["id"]
+    if len(themes) < 1:
+        ok = False
+        warnings.append("Aucun thème valide trouvé")
+
+    # Python core deps
+    py_deps: Dict[str, bool] = {}
+    for mod_name in ("cairo", "cryptography"):
+        try:
+            __import__(mod_name)
+            py_deps[mod_name] = True
+        except Exception:
+            py_deps[mod_name] = False
+            ok = False
+            warnings.append(f"Module Python manquant: {mod_name}")
+
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Vte", "2.91")
+        from gi.repository import Gtk, Vte  # noqa: F401
+
+        py_deps["gi_gtk_vte"] = True
+    except Exception:
+        py_deps["gi_gtk_vte"] = False
+        ok = False
+        warnings.append("PyGObject Gtk 3.0 / Vte 2.91 manquant")
+    try:
+        import gi
+
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst  # noqa: F401
+
+        py_deps["gi_gst"] = True
+    except Exception:
+        py_deps["gi_gst"] = False
+        warnings.append("Optionnel: PyGObject Gst 1.0 absent (requis pour le lecteur audio pk_media)")
+    checks["python_deps"] = py_deps
+
+    suite_scripts = [
+        "app/main.py",
+        "app/pk_hub.py",
+        "app/pk_vault.py",
+        "app/pk_vault_bridge.py",
+        "app/pk_term.py",
+        "app/pk_perf.py",
+        "app/pk_notes.py",
+        "app/pk_kanban.py",
+        "app/pk_clock.py",
+        "app/pk_devtools.py",
+        "app/pk_nettools.py",
+        "app/pk_calc.py",
+        "app/pk_color.py",
+        "app/pk_media.py",
+        "app/pk_archive.py",
+    ]
+    checks["apps_suite_count"] = sum(1 for rel in suite_scripts if (PROJECT_ROOT / rel).is_file())
+
+    rclone_bin = _diag_rclone_bin(cloud_cfg)
+
+    # External binaries (warnings only if optional)
+    bins: Dict[str, Optional[str]] = {
+        "rclone": rclone_bin,
+        "kitty": shutil.which("kitty"),
+        "wofi": shutil.which("wofi"),
+        "hyprctl": shutil.which("hyprctl"),
+        "hyprlock": shutil.which("hyprlock"),
+        "browser": shutil.which("zen-browser") or shutil.which("zen") or shutil.which("firefox"),
+        "ssh": shutil.which("ssh"),
+        "efibootmgr": shutil.which("efibootmgr"),
+    }
+    checks["binaries"] = bins
+    for bname, bpath in bins.items():
+        if not bpath:
+            warnings.append(f"Binaire optionnel non trouvé: {bname}")
+
+    checks["storage_backend"] = _diag_storage_backend(settings, state_path, rclone_bin)
+    checks["ai_config"] = _diag_ai_config(settings)
+
+    payload = {
+        "ok": ok,
+        "checks": checks,
+        "warnings": warnings,
+        "config_path": str(te.config_path),
+        "state_path": str(state_path),
+    }
+    if json_output:
+        _emit(payload, True)
+    else:
+        print(f"PROJECT_K DIAG: {'OK' if ok else 'ERREUR'}")
+        print(f"  Config : {te.config_path} (valide={cfg_valid})")
+        print(f"  State  : {state_path}")
+        print(f"  Thèmes : {len(themes)} (actif={checks['active_theme']})")
+        print(f"  Deps   : {py_deps}")
+        print(f"  Bins   : {', '.join(f'{k}={bool(v)}' for k, v in bins.items())}")
+        if warnings:
+            print("  Avertissements:")
+            for w in warnings:
+                print(f"    - {w}")
+    return 0 if ok else 1
+
+
+def cmd_theme(te: ThemeEngine, args: argparse.Namespace) -> int:
+    if args.action == "list":
+        active = te.get_active_theme()["id"]
+        themes = te.list_themes()
+        if args.json_output:
+            _emit({"ok": True, "active_theme": active, "themes": themes}, True)
+        else:
+            print("Thèmes disponibles dans Project_K :")
+            for t in themes:
+                mark = "★ ACTIF" if t["id"] == active else " "
+                print(f"  [{mark}] {t['id']:<22} — {t['name']} : {t.get('description', '')}")
+        return 0
+
+    if args.action == "set":
+        if not args.theme_id:
+            raise ValueError("Identifiant de thème manquant. Usage: pkctl theme set <id>")
+        t = te.set_active_theme(args.theme_id)
+        _emit(
+            {"ok": True, "active_theme": t["id"], "name": t["name"]},
+            args.json_output,
+            [f"✓ Thème global changé en : {t['name']} ({t['id']})"],
+        )
+        return 0
+
+    raise ValueError(f"Action theme inconnue: {args.action}")
+
+
+def cmd_opacity(te: ThemeEngine, args: argparse.Namespace) -> int:
+    try:
+        val = float(args.value)
+    except ValueError as exc:
+        raise ValueError(f"Valeur d'opacité invalide: {args.value}") from exc
+    if not (math.isnan(val) or math.isinf(val)) and 15.0 <= val <= 100.0:
+        val = val / 100.0
+    if math.isnan(val) or math.isinf(val) or val < 0.15 or val > 1.0:
+        raise ValueError(f"Opacité hors plage [0.15..1.0]: {args.value}")
+    te.set_opacity(val)
+    final_op = te.get_opacity()
+    _emit(
+        {"ok": True, "window_opacity": final_op},
+        args.json_output,
+        [f"✓ Transparence globale réglée sur {int(round(final_op * 100))}% ({final_op:.2f})."],
+    )
+    return 0
+
+
+def cmd_mode(se: StorageEngine, args: argparse.Namespace) -> int:
+    res = se.set_item_mode(args.path, args.target_mode)
+    _emit(
+        {
+            "ok": True,
+            "rel_path": res["rel_path"],
+            "abs_path": res["abs_path"],
+            "mode": res["mode"],
+            "mode_label": res["mode_label"],
+        },
+        args.json_output,
+        [f"✓ {res['rel_path']} -> {res['mode_label']}"],
+    )
+    return 0
+
+
+def cmd_config(te: ThemeEngine, ai: ProjectKAIAgent, args: argparse.Namespace) -> int:
+    action = getattr(args, "config_action", None) or "show"
+    if action == "show":
+        settings = te.load_settings()
+        _emit(
+            {"ok": True, "settings": settings},
+            args.json_output,
+            [json.dumps(settings, indent=2, ensure_ascii=False)],
+        )
+        return 0
+
+    if action == "get":
+        settings = te.load_settings()
+        val = _dot_get(settings, args.key)
+        _emit(
+            {"ok": True, "key": args.key, "value": val},
+            args.json_output,
+            [json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)],
+        )
+        return 0
+
+    if action == "set":
+        key = args.key.strip()
+        if not key:
+            raise ValueError("Clé de configuration vide.")
+        settings = te.load_settings()
+        found, existing_val = _dot_try_get(settings, key)
+        parsed = _parse_config_value(args.value, found, existing_val)
+
+        if key == "active_theme":
+            te.set_active_theme(str(parsed))
+            final_val: Any = te.get_active_theme()["id"]
+        elif key == "window_opacity":
+            try:
+                op = float(parsed)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"window_opacity invalide: {args.value}") from exc
+            if math.isnan(op) or math.isinf(op) or op < 0.15 or op > 1.0:
+                raise ValueError(f"window_opacity hors plage [0.15..1.0]: {args.value}")
+            te.set_opacity(op)
+            final_val = te.get_opacity()
+        elif key == "ai.provider":
+            prov = str(parsed).strip().lower()
+            cur_cfg = ai.get_ai_config()
+            keep_model = cur_cfg.get("model") if prov == cur_cfg.get("provider") else None
+            ai.set_provider(prov, model=keep_model)
+            te.export_system_configs()
+            final_val = prov
+        else:
+            def _apply(data: Dict[str, Any]) -> None:
+                parts = key.split(".")
+                cur = data
+                for part in parts[:-1]:
+                    if not isinstance(cur.get(part), dict):
+                        cur[part] = {}
+                    cur = cur[part]
+                cur[parts[-1]] = parsed
+
+            updated = te.update_settings(updater=_apply)
+            final_val = _dot_get(updated, key)
+            if key.startswith(("hud.", "ai.", "compartments", "deployed_browser_profiles")):
+                te.export_system_configs()
+
+        _emit(
+            {"ok": True, "key": key, "value": final_val},
+            args.json_output,
+            [f"✓ {key} = {final_val}"],
+        )
+        return 0
+
+    raise ValueError(f"Action config inconnue: {action}")
+
+
+def cmd_storage(te: ThemeEngine, se: StorageEngine, args: argparse.Namespace) -> int:
+    action = getattr(args, "storage_action", None)
+    if not action:
+        raise ValueError("Sous-commande storage requise: sync, unlock, passwd, pins, open-with")
+
+    if action == "sync":
+        ok, msg = se.sync_all_with_remote()
+        _emit({"ok": ok, "message": msg}, args.json_output, [msg])
+        return 0 if ok else 1
+
+    if action == "unlock":
+        pw = _read_password(args.password, args.password_stdin, "Master Password: ")
+        ok, msg = se.unlock(pw)
+        _emit(
+            {"ok": ok, "message": msg, "unlocked": se.is_unlocked()},
+            args.json_output,
+            [msg],
+        )
+        return 0 if ok else 1
+
+    if action == "passwd":
+        new_pw = _read_password(args.password, args.password_stdin, "Nouveau Master Password: ")
+        ok, msg = se.set_master_password(new_pw, old_password=args.old_password)
+        _emit(
+            {"ok": ok, "message": msg, "has_master_password": se.has_master_password()},
+            args.json_output,
+            [msg],
+        )
+        return 0 if ok else 1
+
+    if action == "pins":
+        pins_action = getattr(args, "pins_action", None) or "list"
+        if pins_action == "list":
+            comps = se.get_compartments()
+            lines = [
+                f"  {c['id']:<16} | {c['name']:<18} | {'file' if c.get('is_file') else 'dir ':<4} | {c['path']}"
+                for c in comps
+            ]
+            _emit({"ok": True, "compartments": comps}, args.json_output, lines)
+            return 0
+
+        if pins_action == "add":
+            is_file_arg: Optional[bool] = True if args.file else (False if args.dir else None)
+            comp = se.add_compartment(
+                args.name,
+                args.name,
+                path=args.path,
+                default_mode=args.mode,
+                is_file=is_file_arg,
+            )
+            te.export_system_configs()
+            _emit(
+                {"ok": True, "compartment": comp},
+                args.json_output,
+                [f"✓ Épinglé ajouté: {comp['id']} -> {comp['path']}"],
+            )
+            return 0
+
+        if pins_action == "remove":
+            existing = {c["id"] for c in se.get_compartments()}
+            if args.id not in existing:
+                raise KeyError(f"Épinglé introuvable: {args.id}")
+            se.remove_compartment(args.id)
+            te.export_system_configs()
+            _emit(
+                {"ok": True, "removed": args.id},
+                args.json_output,
+                [f"✓ Épinglé retiré: {args.id}"],
+            )
+            return 0
+
+        if pins_action == "move":
+            existing = {c["id"] for c in se.get_compartments()}
+            if args.id not in existing:
+                raise KeyError(f"Épinglé introuvable: {args.id}")
+            delta = -1 if args.direction == "up" else 1
+            se.move_compartment(args.id, delta)
+            te.export_system_configs()
+            comps = se.get_compartments()
+            _emit(
+                {"ok": True, "compartments": comps},
+                args.json_output,
+                [f"✓ Épinglé déplacé ({args.direction}): {args.id}"],
+            )
+            return 0
+
+        raise ValueError(f"Action pins inconnue: {pins_action}")
+
+    if action == "open-with":
+        ow_action = getattr(args, "ow_action", None) or "list"
+        if ow_action == "list":
+            cfg = se.get_file_openers_config()
+            avail = [{"id": oid, "label": lbl} for oid, lbl in se.get_available_openers()]
+            _emit(
+                {"ok": True, "file_openers": cfg, "available_openers": avail},
+                args.json_output,
+                [json.dumps(cfg, indent=2, ensure_ascii=False)],
+            )
+            return 0
+
+        if ow_action == "show":
+            opener = se.get_opener_for_file(args.path)
+            _emit(
+                {"ok": True, "path": args.path, "opener": opener},
+                args.json_output,
+                [f"{args.path} -> {opener}"],
+            )
+            return 0
+
+        if ow_action == "set-file":
+            se.set_file_opener(args.path, args.opener)
+            _emit(
+                {
+                    "ok": True,
+                    "path": args.path,
+                    "opener": args.opener,
+                    "file_openers": se.get_file_openers_config(),
+                },
+                args.json_output,
+                [f"✓ {args.path} -> {args.opener}"],
+            )
+            return 0
+
+        if ow_action == "clear-file":
+            se.set_file_opener(args.path, "")
+            _emit(
+                {
+                    "ok": True,
+                    "path": args.path,
+                    "opener": se.get_opener_for_file(args.path),
+                    "file_openers": se.get_file_openers_config(),
+                },
+                args.json_output,
+                [f"✓ Association fichier effacée: {args.path}"],
+            )
+            return 0
+
+        if ow_action == "set-ext":
+            se.set_extension_opener(args.ext, args.opener)
+            _emit(
+                {
+                    "ok": True,
+                    "ext": args.ext,
+                    "opener": args.opener,
+                    "file_openers": se.get_file_openers_config(),
+                },
+                args.json_output,
+                [f"✓ {args.ext} -> {args.opener}"],
+            )
+            return 0
+
+        if ow_action == "clear-ext":
+            se.set_extension_opener(args.ext, "")
+            _emit(
+                {
+                    "ok": True,
+                    "ext": args.ext,
+                    "file_openers": se.get_file_openers_config(),
+                },
+                args.json_output,
+                [f"✓ Association extension effacée: {args.ext}"],
+            )
+            return 0
+
+        if ow_action == "set-default-text":
+            se.set_default_text_opener(args.opener)
+            _emit(
+                {
+                    "ok": True,
+                    "default_text": args.opener,
+                    "file_openers": se.get_file_openers_config(),
+                },
+                args.json_output,
+                [f"✓ default_text -> {args.opener}"],
+            )
+            return 0
+
+        raise ValueError(f"Action open-with inconnue: {ow_action}")
+
+    raise ValueError(f"Action storage inconnue: {action}")
+
+
+def cmd_ai(te: ThemeEngine, ai: ProjectKAIAgent, args: argparse.Namespace) -> int:
+    action = getattr(args, "ai_action", None)
+    if not action:
+        raise ValueError("Sous-commande ai requise: prompt, provider, hosts, pending, confirm, cancel")
+
+    if action == "prompt":
+        prompt_str = " ".join(args.text)
+        res = ai.process_prompt(prompt_str)
+        payload = {"ok": True, **res}
+        _emit(payload, args.json_output, [res.get("reply", "")])
+        return 0
+
+    if action == "provider":
+        cur_cfg = ai.get_ai_config()
+        has_updates = any(
+            x is not None
+            for x in (args.name, args.model, args.api_key, args.ollama_url, args.openai_base_url)
+        )
+        if not has_updates:
+            sanitized = _sanitize_ai_cfg(cur_cfg)
+            _emit(
+                {"ok": True, "ai": sanitized},
+                args.json_output,
+                [f"{sanitized['provider']} ({sanitized['model']})"],
+            )
+            return 0
+
+        target_prov = (args.name or cur_cfg.get("provider", "gemini")).lower()
+        if target_prov not in ai.PROVIDERS:
+            raise ValueError(f"Provider inconnu: {target_prov}. Choix: {ai.PROVIDERS}")
+
+        if args.model is not None:
+            chosen_model: Optional[str] = args.model
+        elif target_prov == cur_cfg.get("provider"):
+            chosen_model = str(cur_cfg.get("model") or "") or None
+        else:
+            chosen_model = None
+
+        updated = ai.set_provider(
+            target_prov,
+            model=chosen_model,
+            api_key=args.api_key,
+            ollama_url=args.ollama_url,
+            openai_base_url=args.openai_base_url,
+        )
+        te.export_system_configs()
+        sanitized = _sanitize_ai_cfg(updated)
+        _emit(
+            {"ok": True, "ai": sanitized},
+            args.json_output,
+            [f"✓ Fournisseur IA: {sanitized['provider']} ({sanitized['model']})"],
+        )
+        return 0
+
+    if action == "hosts":
+        h_action = getattr(args, "hosts_action", None) or "list"
+        if h_action == "list":
+            targets = ai.get_network_targets()
+            lines = [
+                f"  {t['id']:<14} | {t.get('user', '') + '@' if t.get('user') else ''}{t['host']}:{t.get('port', 22)}"
+                for t in targets
+            ] or ["  (aucune cible réseau configurée)"]
+            _emit({"ok": True, "targets": targets}, args.json_output, lines)
+            return 0
+
+        if h_action == "add":
+            if args.port < 1 or args.port > 65535:
+                raise ValueError(f"Port TCP invalide (1..65535): {args.port}")
+            tags = [t.strip() for t in (args.tags or "").split(",") if t.strip()]
+            target = ai.add_network_target(
+                args.id,
+                name=args.name or args.id,
+                host=args.host,
+                user=args.user,
+                port=args.port,
+                ssh_key=args.ssh_key,
+                tags=tags,
+            )
+            _emit(
+                {"ok": True, "target": target},
+                args.json_output,
+                [f"✓ Hôte réseau ajouté: {target['id']} ({target['host']}:{target['port']})"],
+            )
+            return 0
+
+        if h_action == "remove":
+            if not ai.remove_network_target(args.id):
+                raise KeyError(f"Hôte réseau introuvable: {args.id}")
+            _emit(
+                {"ok": True, "removed": args.id},
+                args.json_output,
+                [f"✓ Hôte réseau retiré: {args.id}"],
+            )
+            return 0
+
+        if h_action == "ping":
+            if args.port is not None and (args.port < 1 or args.port > 65535):
+                raise ValueError(f"Port TCP invalide (1..65535): {args.port}")
+            res = ai.check_target_connectivity(args.id, port=args.port)
+            _emit(res, args.json_output, [res.get("reply", "")])
+            return 0 if res.get("ok") else 1
+
+        raise ValueError(f"Action hosts inconnue: {h_action}")
+
+    if action == "pending":
+        pending = ai.list_pending_confirmations()
+        lines = [
+            f"  {it['id']}: [{it.get('action_type')}] {it.get('command')}"
+            for it in pending
+        ] or ["  (aucune action en attente)"]
+        _emit({"ok": True, "pending": pending}, args.json_output, lines)
+        return 0
+
+    if action == "confirm":
+        res = ai.confirm_action(args.id)
+        _emit(res, args.json_output, [res.get("reply", "")])
+        return 0 if res.get("ok") else 1
+
+    if action == "cancel":
+        res = ai.cancel_action(args.id)
+        _emit(res, args.json_output, [res.get("reply", "")])
+        return 0 if res.get("ok") else 1
+
+    raise ValueError(f"Action ai inconnue: {action}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    json_parent = argparse.ArgumentParser(add_help=False)
+    json_parent.add_argument(
+        "--json",
+        action="store_true",
+        dest="json_output",
+        default=argparse.SUPPRESS,
+        help="Sortie JSON structurée",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="pkctl",
+        parents=[json_parent],
+        description="Contrôleur Central de Project_K (OS Minimaliste Cyberpunk, Fichiers Local/Cloud, Thèmes & IA)",
+    )
+    sub = parser.add_subparsers(dest="subcommand")
+
+    def _add_launch_flags(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--check", action="store_true", help="Vérification non-mutante")
+        p.add_argument("--self-test", action="store_true", help="Auto-test isolé sans fenêtre")
+        p.add_argument("--foreground", action="store_true", help="Lancer au premier plan")
+
+    # app
+    p_app = sub.add_parser("app", parents=[json_parent], help="Lancer ou vérifier l'Application Centrale Project_K")
+    _add_launch_flags(p_app)
+
+    # hub
+    p_hub = sub.add_parser("hub", parents=[json_parent], help="Lancer le Hub de la suite d'applications Project_K")
+    _add_launch_flags(p_hub)
+
+    # perf
+    p_perf = sub.add_parser("perf", parents=[json_parent], help="Lancer le moniteur de performances PC minimaliste")
+    _add_launch_flags(p_perf)
+
+    # term
+    p_term = sub.add_parser("term", parents=[json_parent], help="Lancer le terminal multi-onglets Project_K")
+    _add_launch_flags(p_term)
+    p_term.add_argument("--cwd", type=str, default=None, help="Répertoire de démarrage")
+
+    # browser
+    p_brw = sub.add_parser("browser", parents=[json_parent], help="Lancer Zen Browser ou le navigateur minimaliste Project_K")
+    _add_launch_flags(p_brw)
+    p_brw.add_argument("url", nargs="?", default=None, help="URL ou recherche initiale")
+
+    # vault
+    p_vlt = sub.add_parser("vault", parents=[json_parent], help="Lancer Project_K Vault (.pkv AES-256 / .kdbx + pont Zen/Firefox)")
+    _add_launch_flags(p_vlt)
+
+    # vault-bridge
+    p_vb = sub.add_parser("vault-bridge", parents=[json_parent], help="Gérer le pont Native Messaging / XPI Firefox & Zen de Vault")
+    p_vb.add_argument("--install-manifest", action="store_true", help="Installer le manifeste Native Messaging Firefox/Zen")
+    p_vb.add_argument("--package-xpi", action="store_true", help="Générer le paquet .xpi local appairé")
+    p_vb.add_argument("--out-dir", type=str, default=None, help="Répertoire de sortie pour --package-xpi")
+    p_vb.add_argument("--manifest-dir", type=str, default=None, help="Répertoire cible personnalisé du manifeste")
+    p_vb.add_argument("--dry-run", action="store_true", help="Ne rien écrire sur le disque")
+    p_vb.add_argument("--ping", action="store_true", help="Tester la connexion au coffre-fort actif")
+    p_vb.add_argument("--check", action="store_true", help="Vérification non-mutante")
+    p_vb.add_argument("--self-test", action="store_true", help="Auto-test isolé")
+
+    # notes
+    p_notes = sub.add_parser("notes", parents=[json_parent], help="Lancer Notes & Tâches Markdown Project_K")
+    _add_launch_flags(p_notes)
+    p_notes.add_argument("--dir", type=str, default=None, help="Répertoire de notes")
+
+    # kanban
+    p_kanban = sub.add_parser("kanban", parents=[json_parent], help="Lancer le tableau Kanban Project_K")
+    _add_launch_flags(p_kanban)
+
+    # clock / calendar
+    p_clock = sub.add_parser("clock", aliases=["calendar"], parents=[json_parent], help="Lancer Calendrier, Pomodoro & Chronomètre Project_K")
+    _add_launch_flags(p_clock)
+
+    # devtools
+    p_dev = sub.add_parser("devtools", parents=[json_parent], help="Lancer DevTools & Crypto Project_K")
+    _add_launch_flags(p_dev)
+
+    # nettools
+    p_nett = sub.add_parser("nettools", parents=[json_parent], help="Lancer Réseau & Diagnostics Project_K")
+    _add_launch_flags(p_nett)
+
+    # calc
+    p_calc = sub.add_parser("calc", parents=[json_parent], help="Lancer la calculatrice & convertisseur Project_K")
+    _add_launch_flags(p_calc)
+
+    # color
+    p_col = sub.add_parser("color", parents=[json_parent], help="Lancer le Studio Couleur & WCAG Project_K")
+    _add_launch_flags(p_col)
+
+    # media / music
+    p_med = sub.add_parser("media", aliases=["music"], parents=[json_parent], help="Lancer le lecteur audio GStreamer Project_K")
+    _add_launch_flags(p_med)
+    p_med.add_argument("path", nargs="?", default=None, help="Dossier ou fichier audio")
+
+    # archive
+    p_arc = sub.add_parser("archive", parents=[json_parent], help="Lancer le gestionnaire d'archives Project_K")
+    _add_launch_flags(p_arc)
+    p_arc.add_argument("path", nargs="?", default=None, help="Archive à ouvrir")
+
+    # store
+    p_str = sub.add_parser("store", aliases=["install-app"], parents=[json_parent], help="Lancer le Finder IA d'Applications Project_K")
+    _add_launch_flags(p_str)
+
+    # agent
+    p_agt = sub.add_parser("agent", aliases=["ai-chat"], parents=[json_parent], help="Lancer l'Assistant IA Cyberpunk Project_K")
+    _add_launch_flags(p_agt)
+    p_agt.add_argument("--prompt", type=str, default=None, help="Requête directe en CLI")
+    p_agt.add_argument("--voice", action="store_true", help="Démarrer directement l'écoute vocale")
+
+    # viewer
+    p_vw = sub.add_parser("viewer", parents=[json_parent], help="Ouvrir la visionneuse universelle Project_K")
+    _add_launch_flags(p_vw)
+    p_vw.add_argument("file", nargs="?", default=None, help="Chemin du fichier à ouvrir")
+
+    # hud
+    p_hud = sub.add_parser("hud", parents=[json_parent], help="Lancer le HUD Cyberpunk Project_K")
+    _add_launch_flags(p_hud)
+
+    # clipboard
+    p_clip = sub.add_parser("clipboard", parents=[json_parent], help="Lancer le gestionnaire de presse-papier Project_K")
+    _add_launch_flags(p_clip)
+
+    # net
+    p_net = sub.add_parser("net", parents=[json_parent], help="Lancer le centre Wi-Fi & Bluetooth Project_K")
+    _add_launch_flags(p_net)
+
+    # audio
+    p_aud = sub.add_parser("audio", parents=[json_parent], help="Lancer le panneau audio dédié Project_K")
+    _add_launch_flags(p_aud)
+
+    # spatial3d
+    p_sp3d = sub.add_parser("spatial3d", aliases=["3d"], parents=[json_parent], help="Lancer le Second Cerveau 3D Project_K")
+    _add_launch_flags(p_sp3d)
+
+    # power
+    p_pwr = sub.add_parser("power", parents=[json_parent], help="Lancer le menu alimentation")
+    _add_launch_flags(p_pwr)
+
+    # welcome
+    p_wlc = sub.add_parser("welcome", parents=[json_parent], help="Lancer le guide de démarrage")
+    _add_launch_flags(p_wlc)
+
+    # settings
+    p_set = sub.add_parser("settings", parents=[json_parent], help="Lancer les paramètres OS Project_K")
+    _add_launch_flags(p_set)
+
+    # notify / notifications
+    p_ntf = sub.add_parser("notify", aliases=["notifications"], parents=[json_parent], help="Bandeau dédié & centre de notifications Project_K")
+    _add_launch_flags(p_ntf)
+    p_ntf.add_argument("--daemon", action="store_true", help="Lancer le démon de notifications")
+    p_ntf.add_argument("--center", action="store_true", help="Ouvrir/fermer le centre de notifications")
+    p_ntf.add_argument("--history", action="store_true", help="Afficher l'historique")
+    p_ntf.add_argument("--status", action="store_true", help="Afficher le statut")
+    p_ntf.add_argument("--dnd", nargs="?", const="toggle", choices=["on", "off", "toggle"], help="Mode Ne Pas Déranger")
+    p_ntf.add_argument("--dismiss-all", action="store_true", help="Fermer les bannières actives")
+    p_ntf.add_argument("--clear", action="store_true", help="Vider l'historique")
+    p_ntf.add_argument("--app", type=str, default=None, help="Application émettrice")
+    p_ntf.add_argument("--urgency", type=str, default=None, help="low | normal | critical")
+    p_ntf.add_argument("--timeout", type=int, default=None, help="Durée ms (-1 = auto)")
+    p_ntf.add_argument("--replaces-id", type=int, default=0, help="ID à remplacer")
+    p_ntf.add_argument("summary", nargs="?", default=None, help="Titre de la notification")
+    p_ntf.add_argument("body", nargs="?", default=None, help="Message de la notification")
+
+    # status
+    sub.add_parser("status", parents=[json_parent], help="Afficher l'état du système, stockage, thème et IA")
+
+    # diag / doctor
+    sub.add_parser("diag", aliases=["doctor"], parents=[json_parent], help="Diagnostiquer les dépendances et la configuration")
+
+    # theme
+    p_theme = sub.add_parser("theme", parents=[json_parent], help="Gérer le thème global")
+    p_theme.add_argument("action", choices=["list", "set"], nargs="?", default="list")
+    p_theme.add_argument("theme_id", nargs="?", help="Identifiant du thème")
+
+    # opacity
+    p_op = sub.add_parser("opacity", parents=[json_parent], help="Régler la transparence globale (0.15 à 1.0)")
+    p_op.add_argument("value", help="Opacité flottante entre 0.15 et 1.0")
+
+    # mode
+    p_mode = sub.add_parser("mode", parents=[json_parent], help="Basculer un fichier/dossier entre local, synced et cloud")
+    p_mode.add_argument("target_mode", choices=["local", "synced", "cloud"])
+    p_mode.add_argument("path", help="Chemin du fichier ou dossier")
+
+    # config
+    p_cfg = sub.add_parser("config", parents=[json_parent], help="Lire ou modifier config/settings.json")
+    cfg_sub = p_cfg.add_subparsers(dest="config_action")
+    cfg_sub.add_parser("show", parents=[json_parent], help="Afficher la configuration complète")
+    p_cfg_get = cfg_sub.add_parser("get", parents=[json_parent], help="Lire une clé (notation pointée)")
+    p_cfg_get.add_argument("key")
+    p_cfg_set = cfg_sub.add_parser("set", parents=[json_parent], help="Modifier une clé (notation pointée)")
+    p_cfg_set.add_argument("key")
+    p_cfg_set.add_argument("value")
+
+    # storage
+    p_stor = sub.add_parser("storage", parents=[json_parent], help="Opérations stockage Cloud, coffre, épinglés et openers")
+    stor_sub = p_stor.add_subparsers(dest="storage_action")
+    stor_sub.add_parser("sync", parents=[json_parent], help="Synchroniser avec le remote Rclone")
+    p_unlock = stor_sub.add_parser("unlock", parents=[json_parent], help="Déverrouiller le coffre avec Master Password")
+    p_unlock.add_argument("--password", default=None)
+    p_unlock.add_argument("--password-stdin", action="store_true")
+    p_passwd = stor_sub.add_parser("passwd", parents=[json_parent], help="Définir ou changer le Master Password")
+    p_passwd.add_argument("--password", default=None)
+    p_passwd.add_argument("--old-password", default=None)
+    p_passwd.add_argument("--password-stdin", action="store_true")
+
+    # storage pins
+    p_pins = stor_sub.add_parser("pins", parents=[json_parent], help="Gérer les éléments épinglés à gauche")
+    pins_sub = p_pins.add_subparsers(dest="pins_action")
+    pins_sub.add_parser("list", parents=[json_parent], help="Lister les épinglés")
+    p_pins_add = pins_sub.add_parser("add", parents=[json_parent], help="Ajouter un épinglé")
+    p_pins_add.add_argument("name")
+    p_pins_add.add_argument("path")
+    grp_kind = p_pins_add.add_mutually_exclusive_group()
+    grp_kind.add_argument("--file", action="store_true")
+    grp_kind.add_argument("--dir", action="store_true")
+    p_pins_add.add_argument("--mode", choices=["local", "synced", "cloud"], default="local")
+    p_pins_rem = pins_sub.add_parser("remove", parents=[json_parent], help="Retirer un épinglé")
+    p_pins_rem.add_argument("id")
+    p_pins_mv = pins_sub.add_parser("move", parents=[json_parent], help="Réordonner un épinglé")
+    p_pins_mv.add_argument("id")
+    p_pins_mv.add_argument("direction", choices=["up", "down"])
+
+    # storage open-with
+    p_ow = stor_sub.add_parser("open-with", parents=[json_parent], help="Gérer les associations d'ouverture")
+    ow_sub = p_ow.add_subparsers(dest="ow_action")
+    ow_sub.add_parser("list", parents=[json_parent], help="Lister les associations")
+    p_ow_show = ow_sub.add_parser("show", parents=[json_parent], help="Afficher l'opener résolu pour un fichier")
+    p_ow_show.add_argument("path")
+    p_ow_sf = ow_sub.add_parser("set-file", parents=[json_parent], help="Associer un fichier à un opener")
+    p_ow_sf.add_argument("path")
+    p_ow_sf.add_argument("opener")
+    p_ow_cf = ow_sub.add_parser("clear-file", parents=[json_parent], help="Effacer l'association d'un fichier")
+    p_ow_cf.add_argument("path")
+    p_ow_se = ow_sub.add_parser("set-ext", parents=[json_parent], help="Associer une extension à un opener")
+    p_ow_se.add_argument("ext")
+    p_ow_se.add_argument("opener")
+    p_ow_ce = ow_sub.add_parser("clear-ext", parents=[json_parent], help="Effacer l'association d'une extension")
+    p_ow_ce.add_argument("ext")
+    p_ow_dt = ow_sub.add_parser("set-default-text", parents=[json_parent], help="Définir l'opener texte par défaut")
+    p_ow_dt.add_argument("opener")
+
+    # ai
+    p_ai = sub.add_parser("ai", parents=[json_parent], help="Piloter l'Agent IA, les hôtes réseau et confirmations")
+    ai_sub = p_ai.add_subparsers(dest="ai_action")
+    p_ai_prompt = ai_sub.add_parser("prompt", parents=[json_parent], help="Envoyer un prompt à l'Agent IA")
+    p_ai_prompt.add_argument("text", nargs="+")
+    p_ai_prov = ai_sub.add_parser("provider", parents=[json_parent], help="Afficher ou configurer le fournisseur IA")
+    p_ai_prov.add_argument("name", nargs="?", default=None)
+    p_ai_prov.add_argument("--model", default=None)
+    p_ai_prov.add_argument("--api-key", default=None)
+    p_ai_prov.add_argument("--ollama-url", default=None)
+    p_ai_prov.add_argument("--openai-base-url", default=None)
+
+    p_ai_hosts = ai_sub.add_parser("hosts", parents=[json_parent], help="Gérer les cibles réseau SSH/LAN")
+    hosts_sub = p_ai_hosts.add_subparsers(dest="hosts_action")
+    hosts_sub.add_parser("list", parents=[json_parent], help="Lister les hôtes configurés")
+    p_h_add = hosts_sub.add_parser("add", parents=[json_parent], help="Ajouter ou mettre à jour un hôte")
+    p_h_add.add_argument("id")
+    p_h_add.add_argument("host")
+    p_h_add.add_argument("--name", default="")
+    p_h_add.add_argument("--user", default="")
+    p_h_add.add_argument("--port", type=int, default=22)
+    p_h_add.add_argument("--ssh-key", default="")
+    p_h_add.add_argument("--tags", default="")
+    p_h_rem = hosts_sub.add_parser("remove", parents=[json_parent], help="Retirer un hôte")
+    p_h_rem.add_argument("id")
+    p_h_ping = hosts_sub.add_parser("ping", parents=[json_parent], help="Tester la connectivité TCP vers un hôte")
+    p_h_ping.add_argument("id")
+    p_h_ping.add_argument("--port", type=int, default=None)
+
+    ai_sub.add_parser("pending", parents=[json_parent], help="Lister les actions critiques en attente")
+    p_ai_conf = ai_sub.add_parser("confirm", parents=[json_parent], help="Confirmer une action critique par ID")
+    p_ai_conf.add_argument("id")
+    p_ai_canc = ai_sub.add_parser("cancel", parents=[json_parent], help="Annuler une action critique par ID")
+    p_ai_canc.add_argument("id")
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    global ProjectKAIAgent, StorageEngine, ThemeEngine, STATE_PATH, VaultLockedError, default_settings_dict, locked_read_json
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    json_output = bool(getattr(args, "json_output", False))
+    args.json_output = json_output
+
+    try:
+        dispatch_map = {
+            "app": cmd_app,
+            "hub": cmd_hub,
+            "perf": cmd_perf,
+            "term": cmd_term,
+            "browser": cmd_browser,
+            "vault": cmd_vault,
+            "vault-bridge": cmd_vault_bridge,
+            "notes": cmd_notes,
+            "kanban": cmd_kanban,
+            "clock": cmd_clock,
+            "calendar": cmd_clock,
+            "devtools": cmd_devtools,
+            "nettools": cmd_nettools,
+            "calc": cmd_calc,
+            "color": cmd_color,
+            "media": cmd_media,
+            "music": cmd_media,
+            "archive": cmd_archive,
+            "store": cmd_store,
+            "install-app": cmd_store,
+            "agent": cmd_agent,
+            "ai-chat": cmd_agent,
+            "viewer": cmd_viewer,
+            "hud": cmd_hud,
+            "clipboard": cmd_clipboard,
+            "net": cmd_net,
+            "audio": cmd_audio,
+            "spatial3d": cmd_spatial3d,
+            "3d": cmd_spatial3d,
+            "power": cmd_power,
+            "welcome": cmd_welcome,
+            "settings": cmd_settings,
+            "notify": cmd_notify,
+            "notifications": cmd_notify,
+        }
+        if args.subcommand in dispatch_map:
+            return dispatch_map[args.subcommand](args)
+
+        if ThemeEngine is None or locked_read_json is None or default_settings_dict is None:
+            from app.theme_engine import (
+                ThemeEngine as _ThemeEngine,
+                default_settings_dict as _default_settings_dict,
+                locked_read_json as _locked_read_json,
+            )
+            if ThemeEngine is None:
+                ThemeEngine = _ThemeEngine
+            default_settings_dict = _default_settings_dict
+            locked_read_json = _locked_read_json
+
+        te = ThemeEngine()
+        if args.subcommand in ("diag", "doctor"):
+            if STATE_PATH is None:
+                from app.storage_engine import STATE_PATH as _STATE_PATH
+                STATE_PATH = _STATE_PATH
+            return cmd_diag(te, json_output)
+        if args.subcommand == "theme":
+            return cmd_theme(te, args)
+        if args.subcommand == "opacity":
+            return cmd_opacity(te, args)
+
+        if StorageEngine is None or VaultLockedError is _UnloadedError:
+            from app.storage_engine import (
+                STATE_PATH as _STATE_PATH,
+                StorageEngine as _StorageEngine,
+                VaultLockedError as _VaultLockedError,
+            )
+            if STATE_PATH is None:
+                STATE_PATH = _STATE_PATH
+            if StorageEngine is None:
+                StorageEngine = _StorageEngine
+            VaultLockedError = _VaultLockedError
+
+        se = StorageEngine()
+        if args.subcommand == "mode":
+            return cmd_mode(se, args)
+        if args.subcommand == "storage":
+            return cmd_storage(te, se, args)
+
+        if ProjectKAIAgent is None:
+            from app.ai_agent import ProjectKAIAgent as _ProjectKAIAgent
+            ProjectKAIAgent = _ProjectKAIAgent
+        ai = ProjectKAIAgent(te, se)
+
+        if args.subcommand in (None, "status"):
+            return cmd_status(te, se, ai, json_output)
+        if args.subcommand == "config":
+            return cmd_config(te, ai, args)
+        if args.subcommand == "ai":
+            return cmd_ai(te, ai, args)
+
+        parser.print_help()
+        return 1
+    except (ValueError, FileNotFoundError, RuntimeError, VaultLockedError, OSError, KeyError) as exc:
+        if json_output:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2, ensure_ascii=False))
+        else:
+            print(f"Erreur: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

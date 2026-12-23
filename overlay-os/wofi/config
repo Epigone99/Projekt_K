@@ -1,0 +1,21 @@
+# Project_K — Configuration Wofi Compacte & Arrondie (sans logos)
+show=drun
+prompt=▸ 
+width=420
+height=310
+lines=7
+location=center
+always_parse_args=true
+show_all=false
+print_command=true
+insensitive=true
+matching=contains
+allow_images=false
+image_size=16
+normal_window=false
+gtk_dark=true
+allow_markup=true
+no_actions=true
+hide_scroll=true
+pre_display_cmd=printf '▸ %s\n' "%s"
+term=kitty

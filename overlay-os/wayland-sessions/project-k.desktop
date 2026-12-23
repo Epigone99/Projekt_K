@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Project_K
+Comment=Bureau minimaliste Project_K (Hyprland)
+Exec=Hyprland -c ~/.config/project_k/overlay-os/hyprland.conf
+Type=Application
+DesktopNames=Hyprland

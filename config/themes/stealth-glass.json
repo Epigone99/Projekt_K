@@ -1,0 +1,26 @@
+{
+  "id": "stealth-glass",
+  "name": "Stealth & Glass",
+  "description": "Verre fumé noir translucide, bordures fines cyan glacé (#00f0ff), ultra-moderne et reposant.",
+  "colors": {
+    "bg_rgb": [9, 13, 21],
+    "panel_rgb": [19, 27, 41],
+    "fg": "#e2e8f0",
+    "fg_muted": "#94a3b8",
+    "accent": "#00f0ff",
+    "accent_secondary": "#38bdf8",
+    "border": "rgba(0, 240, 255, 0.22)",
+    "border_subtle": "rgba(148, 163, 184, 0.11)",
+    "mode_local": "#94a3b8",
+    "mode_cloud": "#38bdf8",
+    "mode_synced": "#00f0ff",
+    "danger": "#f43f5e",
+    "hypr_active_border": "rgba(00f0ffee)",
+    "hypr_inactive_border": "rgba(38bdf844)"
+  },
+  "geometry": {
+    "border_radius": 8,
+    "border_width": 1,
+    "font_family": "Monospace"
+  }
+}

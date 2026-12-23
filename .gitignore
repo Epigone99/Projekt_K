@@ -1,0 +1,20 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Runtime / tests artifacts
+tests/vm/reports/
+.super_swarm/
+*.lock
+
+# Local native compiled binaries (rebuilt via ./native/build.sh)
+native/bin/
+
+# Local private browser profile, state & heavy reference videos
+zen-custom/user-profile/
+refs/
+.agents/
+config/storage_state.json
+config/window_geometry.json
+instructions_primaires

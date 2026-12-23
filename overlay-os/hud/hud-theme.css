@@ -1,0 +1,52 @@
+/* Project_K — HUD Ephemere (Monochrome / Wireframe) */
+.pk-hud-root {
+    background-color: rgba(8, 8, 10, 0.90);
+    color: #f4f4f5;
+    border: 1px solid #ffffff;
+    border-radius: 2px;
+    font-family: monospace;
+}
+.pk-hud-card {
+    background-color: rgba(14, 14, 18, 0.95);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 2px;
+    padding: 8px 10px;
+}
+.pk-hud-title {
+    color: #ffffff;
+    font-weight: bold;
+}
+.pk-hud-muted {
+    color: #a1a1aa;
+}
+.pk-hud-accent {
+    color: #ffffff;
+}
+.pk-hud-danger {
+    color: #ef4444;
+}
+button.pk-hud-btn {
+    background-image: none;
+    background-color: rgba(14, 14, 18, 0.65);
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 2px;
+    padding: 4px 8px;
+}
+button.pk-hud-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: #ffffff;
+    color: #ffffff;
+}
+entry.pk-hud-entry {
+    background-image: none;
+    background-color: rgba(8, 8, 10, 0.72);
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.38);
+    border-radius: 2px;
+    padding: 4px 8px;
+    caret-color: #ffffff;
+}
+entry.pk-hud-entry:focus {
+    border-color: #ffffff;
+}

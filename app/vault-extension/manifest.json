@@ -1,0 +1,42 @@
+{
+  "manifest_version": 2,
+  "name": "Project_K Vault Bridge",
+  "version": "1.0.0",
+  "description": "Connecte Firefox et Zen Browser au coffre-fort Project_K Vault (remplissage automatique par site et nom d'utilisateur).",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "pk-vault@project-k.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "activeTab",
+    "tabs",
+    "clipboardWrite",
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_action": {
+    "default_title": "Project_K Vault",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "pk-autofill": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Remplir le mot de passe depuis Project_K Vault selon le nom d'utilisateur"
+    }
+  }
+}
