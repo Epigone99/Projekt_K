@@ -2909,6 +2909,7 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         ws_src = inspect.getsource(wall_mod.apply_workspace_wallpaper)
         self.assertIn("reload=False", ws_src)
         self.assertNotIn("reload=True", ws_src)
+        self.assertNotIn('pkill", "-f", "native/bin/pk-wall"', wall_p.read_text(encoding="utf-8"))
         with mock.patch.dict(os.environ, {"PROJECT_K_WALL_SOCK_PATH": str(self.troot / "wall.sock")}, clear=False):
             self.assertEqual(wall_mod._walld_sock_path(), self.troot / "wall.sock")
         self.assertTrue((REPO_ROOT / "native" / "pk-walld.c").is_file())

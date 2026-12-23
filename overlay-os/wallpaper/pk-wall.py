@@ -754,7 +754,7 @@ def apply_workspace_wallpaper(
                 subprocess.run(["pkill", "-x", "mpvpaper"], capture_output=True)
                 subprocess.run(["pkill", "-f", "pk-wall.py --animated"], capture_output=True)
                 subprocess.run(["pkill", "-f", "pk-wall.py --video"], capture_output=True)
-                subprocess.run(["pkill", "-f", "native/bin/pk-wall"], capture_output=True)
+                subprocess.run(["pkill", "-x", "pk-wall"], capture_output=True)
         elif shutil.which("swaybg"):
             old_pids: List[str] = []
             try:
@@ -791,7 +791,7 @@ def apply_workspace_wallpaper(
                 subprocess.run(["pkill", "-x", "mpvpaper"], capture_output=True)
                 subprocess.run(["pkill", "-f", "pk-wall.py --animated"], capture_output=True)
                 subprocess.run(["pkill", "-f", "pk-wall.py --video"], capture_output=True)
-                subprocess.run(["pkill", "-f", "native/bin/pk-wall"], capture_output=True)
+                subprocess.run(["pkill", "-x", "pk-wall"], capture_output=True)
 
         try:
             tmp_last = cache_dir / "last_ws_wall.tmp"
@@ -1198,7 +1198,7 @@ def apply_wallpaper(
     subprocess.run(["pkill", "-x", "mpvpaper"], capture_output=True)
     subprocess.run(["pkill", "-f", "pk-wall.py --animated"], capture_output=True)
     subprocess.run(["pkill", "-f", "pk-wall.py --video"], capture_output=True)
-    subprocess.run(["pkill", "-f", "native/bin/pk-wall"], capture_output=True)
+    subprocess.run(["pkill", "-x", "pk-wall"], capture_output=True)
 
     detach_kw = {
         "stdin": subprocess.DEVNULL,
