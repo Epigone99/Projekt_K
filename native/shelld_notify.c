@@ -526,6 +526,55 @@ static gboolean on_card_leave(GtkWidget *w, GdkEventCrossing *ev, gpointer data)
     return FALSE;
 }
 
+static gboolean on_notify_glyph_draw(GtkWidget *w_obj, cairo_t *cr, gpointer data) {
+    int mode = GPOINTER_TO_INT(data); /* 0 = normal, 1 = critical, 2 = low, 3 = close */
+    const PkTheme *t = shelld_theme_get();
+    double w = fmax(10.0, (double)gtk_widget_get_allocated_width(w_obj));
+    double h = fmax(10.0, (double)gtk_widget_get_allocated_height(w_obj));
+    double cx = w * 0.5, cy = h * 0.5;
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (mode == 3) {
+        int hov = (gtk_style_context_get_state(gtk_widget_get_style_context(w_obj)) & GTK_STATE_FLAG_PRELIGHT) != 0;
+        if (hov) cairo_set_source_rgba(cr, 0.97, 0.98, 0.99, 0.96);
+        else cairo_set_source_rgba(cr, t->muted_r / 255.0, t->muted_g / 255.0, t->muted_b / 255.0, 0.88);
+        cairo_set_line_width(cr, 1.15);
+        double d = 3.2;
+        cairo_move_to(cr, cx - d, cy - d); cairo_line_to(cr, cx + d, cy + d);
+        cairo_move_to(cr, cx + d, cy - d); cairo_line_to(cr, cx - d, cy + d);
+        cairo_stroke(cr);
+        return FALSE;
+    }
+    if (mode == 1) {
+        cairo_set_source_rgba(cr, t->dn_r / 255.0, t->dn_g / 255.0, t->dn_b / 255.0, 0.96);
+        cairo_set_line_width(cr, 1.15);
+        cairo_move_to(cr, cx, cy - 4.2);
+        cairo_line_to(cr, cx + 4.3, cy + 3.4);
+        cairo_line_to(cr, cx - 4.3, cy + 3.4);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        cairo_move_to(cr, cx, cy - 1.4); cairo_line_to(cr, cx, cy + 1.0); cairo_stroke(cr);
+        cairo_arc(cr, cx, cy + 2.3, 0.55, 0.0, 2.0 * M_PI); cairo_fill(cr);
+    } else if (mode == 2) {
+        cairo_set_source_rgba(cr, t->muted_r / 255.0, t->muted_g / 255.0, t->muted_b / 255.0, 0.85);
+        cairo_set_line_width(cr, 1.1);
+        cairo_arc(cr, cx, cy, 2.8, 0.0, 2.0 * M_PI);
+        cairo_stroke(cr);
+    } else {
+        cairo_set_source_rgba(cr, t->ac_r / 255.0, t->ac_g / 255.0, t->ac_b / 255.0, 0.94);
+        cairo_set_line_width(cr, 1.1);
+        cairo_move_to(cr, cx, cy - 4.0);
+        cairo_line_to(cr, cx + 4.0, cy);
+        cairo_line_to(cr, cx, cy + 4.0);
+        cairo_line_to(cr, cx - 4.0, cy);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        cairo_arc(cr, cx, cy, 1.05, 0.0, 2.0 * M_PI);
+        cairo_fill(cr);
+    }
+    return FALSE;
+}
+
 static void sync_banners_ui(void) {
     if (!g_win || !g_stack_box) return;
     BannerDeadline prev[NOTIFY_MAX_VISIBLE];
@@ -574,13 +623,19 @@ static void sync_banners_ui(void) {
         else if (strcmp(it->urgency, "low") == 0) gtk_style_context_add_class(ctx, "pk-notify-card-low");
 
         GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        int gmode = (strcmp(it->urgency, "critical") == 0) ? 1 : ((strcmp(it->urgency, "low") == 0) ? 2 : 0);
+        GtkWidget *glyph_da = gtk_drawing_area_new();
+        gtk_widget_set_size_request(glyph_da, 12, 12);
+        gtk_widget_set_halign(glyph_da, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(glyph_da, GTK_ALIGN_CENTER);
+        g_signal_connect(glyph_da, "draw", G_CALLBACK(on_notify_glyph_draw), GINT_TO_POINTER(gmode));
+        gtk_box_pack_start(GTK_BOX(hdr), glyph_da, FALSE, FALSE, 0);
+
         char app_up[120];
         size_t k = 0;
         for (; it->app_name[k] && k < sizeof(app_up) - 5; k++) app_up[k] = (char)toupper((unsigned char)it->app_name[k]);
         app_up[k] = '\0';
-        char app_lbl_txt[140];
-        snprintf(app_lbl_txt, sizeof(app_lbl_txt), "◈ %s", app_up);
-        GtkWidget *lbl_app = gtk_label_new(app_lbl_txt);
+        GtkWidget *lbl_app = gtk_label_new(app_up);
         gtk_label_set_xalign(GTK_LABEL(lbl_app), 0.0f);
         gtk_label_set_ellipsize(GTK_LABEL(lbl_app), PANGO_ELLIPSIZE_END);
         gtk_style_context_add_class(gtk_widget_get_style_context(lbl_app), "pk-notify-app");
@@ -595,7 +650,13 @@ static void sync_banners_ui(void) {
         gtk_style_context_add_class(gtk_widget_get_style_context(lbl_t), "pk-notify-time");
         gtk_box_pack_start(GTK_BOX(hdr), lbl_t, FALSE, FALSE, 0);
 
-        GtkWidget *bx = gtk_button_new_with_label("×");
+        GtkWidget *bx = gtk_button_new();
+        GtkWidget *x_da = gtk_drawing_area_new();
+        gtk_widget_set_size_request(x_da, 12, 12);
+        gtk_widget_set_halign(x_da, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(x_da, GTK_ALIGN_CENTER);
+        g_signal_connect(x_da, "draw", G_CALLBACK(on_notify_glyph_draw), GINT_TO_POINTER(3));
+        gtk_container_add(GTK_CONTAINER(bx), x_da);
         gtk_widget_set_can_focus(bx, FALSE);
         gtk_style_context_add_class(gtk_widget_get_style_context(bx), "pk-notify-close");
         g_signal_connect(bx, "clicked", G_CALLBACK(on_dismiss_one_btn), GINT_TO_POINTER(it->id));
@@ -687,6 +748,10 @@ static void open_center_window(void) {
 void shelld_notify_toggle_center(void) {
     if (g_center_pid > 0) close_center_window();
     else open_center_window();
+}
+
+void shelld_notify_on_workspace_changed(void) {
+    if (g_center_pid > 0) close_center_window();
 }
 
 /* ── API publique / Bar ──────────────────────────────────────────────── */

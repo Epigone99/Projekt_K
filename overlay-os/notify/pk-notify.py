@@ -970,7 +970,7 @@ def _build_notify_css(te: ThemeEngine) -> str:
 
 
 class _NotifyIcon(Gtk.DrawingArea):
-    """Petite icône vectorielle Cairo (cloche / cloche barrée / corbeille / croix, 0 tofu, 0 % CPU)."""
+    """Icône vectorielle Cairo hairline (1.1 px) : bell, bell_off, trash, close, badge, critical, low."""
 
     def __init__(self, kind: str, color_rgb: Tuple[int, int, int] = (244, 244, 245), size: int = 14) -> None:
         super().__init__()
@@ -994,47 +994,86 @@ class _NotifyIcon(Gtk.DrawingArea):
         w = max(10.0, float(w_obj.get_allocated_width()))
         h = max(10.0, float(w_obj.get_allocated_height()))
         cx, cy = w * 0.5, h * 0.5
-        sc_f = min(w, h) / 11.6
+        s = min(w, h) / 14.0
         r, g, b = self._color[0] / 255.0, self._color[1] / 255.0, self._color[2] / 255.0
         cr.save()
         cr.translate(cx, cy)
-        cr.scale(sc_f, sc_f)
         cr.set_source_rgba(r, g, b, 0.94)
-        cr.set_line_width(1.5)
+        cr.set_line_width(1.1)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
 
         if self.kind in ("bell", "bell_off"):
-            cr.arc(0.0, -1.2, 3.8, _math.pi, 0.0)
-            cr.line_to(5.0, 3.0)
-            cr.line_to(-5.0, 3.0)
+            # Cloche hairline fine alignée sur la barre supérieure
+            cr.move_to(-3.1 * s, -0.7 * s)
+            cr.arc(0.0, -0.7 * s, 3.1 * s, _math.pi, 0.0)
+            cr.line_to(3.7 * s, 2.3 * s)
+            cr.line_to(4.6 * s, 3.2 * s)
+            cr.line_to(-4.6 * s, 3.2 * s)
+            cr.line_to(-3.7 * s, 2.3 * s)
             cr.close_path()
             cr.stroke()
-            cr.arc(0.0, 4.3, 1.2, 0.0, _math.pi)
+            cr.arc(0.0, 3.9 * s, 1.0 * s, 0.0, _math.pi)
+            cr.stroke()
+            cr.move_to(0.0, -4.6 * s)
+            cr.line_to(0.0, -3.8 * s)
             cr.stroke()
             if self.kind == "bell_off":
-                cr.move_to(-5.2, -4.8)
-                cr.line_to(5.2, 5.2)
+                cr.set_line_width(1.15)
+                cr.move_to(-4.8 * s, -4.8 * s)
+                cr.line_to(4.8 * s, 4.8 * s)
                 cr.stroke()
         elif self.kind == "trash":
-            cr.move_to(-5.0, -3.0)
-            cr.line_to(5.0, -3.0)
-            cr.move_to(-2.0, -4.8)
-            cr.line_to(2.0, -4.8)
-            cr.move_to(-3.6, -3.0)
-            cr.line_to(-3.0, 4.6)
-            cr.line_to(3.0, 4.6)
-            cr.line_to(3.6, -3.0)
-            cr.move_to(-1.2, -0.8)
-            cr.line_to(-1.2, 2.8)
-            cr.move_to(1.2, -0.8)
-            cr.line_to(1.2, 2.8)
+            cr.move_to(-4.6 * s, -3.0 * s)
+            cr.line_to(4.6 * s, -3.0 * s)
             cr.stroke()
+            cr.move_to(-1.7 * s, -3.0 * s)
+            cr.line_to(-1.4 * s, -4.6 * s)
+            cr.line_to(1.4 * s, -4.6 * s)
+            cr.line_to(1.7 * s, -3.0 * s)
+            cr.stroke()
+            cr.move_to(-3.4 * s, -3.0 * s)
+            cr.line_to(-2.8 * s, 4.6 * s)
+            cr.line_to(2.8 * s, 4.6 * s)
+            cr.line_to(3.4 * s, -3.0 * s)
+            cr.stroke()
+            cr.set_line_width(0.95)
+            cr.move_to(-1.1 * s, -0.8 * s)
+            cr.line_to(-1.0 * s, 2.8 * s)
+            cr.move_to(1.1 * s, -0.8 * s)
+            cr.line_to(1.0 * s, 2.8 * s)
+            cr.stroke()
+        elif self.kind == "critical":
+            cr.set_line_width(1.15)
+            cr.move_to(0.0, -4.4 * s)
+            cr.line_to(4.5 * s, 3.6 * s)
+            cr.line_to(-4.5 * s, 3.6 * s)
+            cr.close_path()
+            cr.stroke()
+            cr.move_to(0.0, -1.5 * s)
+            cr.line_to(0.0, 1.0 * s)
+            cr.stroke()
+            cr.arc(0.0, 2.35 * s, 0.55 * s, 0.0, 2.0 * _math.pi)
+            cr.fill()
+        elif self.kind == "low":
+            cr.arc(0.0, 0.0, 2.7 * s, 0.0, 2.0 * _math.pi)
+            cr.stroke()
+        elif self.kind == "badge":
+            cr.move_to(0.0, -4.0 * s)
+            cr.line_to(4.0 * s, 0.0)
+            cr.line_to(0.0, 4.0 * s)
+            cr.line_to(-4.0 * s, 0.0)
+            cr.close_path()
+            cr.stroke()
+            cr.arc(0.0, 0.0, 1.05 * s, 0.0, 2.0 * _math.pi)
+            cr.fill()
         else:
-            cr.move_to(-3.6, -3.6)
-            cr.line_to(3.6, 3.6)
-            cr.move_to(3.6, -3.6)
-            cr.line_to(-3.6, 3.6)
+            cr.set_line_width(1.15)
+            d = 3.4 * s
+            cr.move_to(-d, -d)
+            cr.line_to(d, d)
+            cr.move_to(d, -d)
+            cr.line_to(-d, d)
             cr.stroke()
         cr.restore()
         return False
@@ -1563,7 +1602,12 @@ class NotificationCenterWindow(Gtk.Window):
                     rctx.add_class("pk-notify-card-low")
 
                 rh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                app_lbl = Gtk.Label(label=f"◈ {str(item.get('app_name') or 'PROJECT_K').upper()}", xalign=0)
+                d_rgb = _hex_to_rgb(tc.get("danger", "#ef4444"), (239, 68, 68))
+                badge_kind = "critical" if urg == "critical" else ("low" if urg == "low" else "badge")
+                badge_col = d_rgb if urg == "critical" else (mut_rgb if urg == "low" else (ar, ag, ab))
+                rh.pack_start(_NotifyIcon(badge_kind, badge_col, size=13), False, False, 0)
+
+                app_lbl = Gtk.Label(label=str(item.get("app_name") or "PROJECT_K").upper(), xalign=0)
                 app_lbl.set_ellipsize(Pango.EllipsizeMode.END)
                 app_lbl.get_style_context().add_class("pk-notify-app")
                 if urg == "critical":
@@ -1575,7 +1619,9 @@ class NotificationCenterWindow(Gtk.Window):
                 tlbl.get_style_context().add_class("pk-notify-time")
                 rh.pack_start(tlbl, False, False, 0)
 
-                brm = Gtk.Button(label="×")
+                brm = Gtk.Button()
+                brm.add(_NotifyIcon("close", mut_rgb, size=13))
+                brm.set_can_focus(False)
                 brm.get_style_context().add_class("pk-notify-close")
                 brm.connect("clicked", lambda *_, i=nid: (self.store.remove_from_history(i), self.refresh()))
                 rh.pack_start(brm, False, False, 0)

@@ -22,6 +22,7 @@ user_pref("zen.view.sidebar-expanded", true);
 user_pref("zen.theme.accent-color", "#ffffff");
 user_pref("browser.uidensity", 1);
 user_pref("browser.tabs.inTitlebar", 1);
+user_pref("zen.view.window.buttons.position", "right");
 user_pref("full-screen-api.transition-duration.enter", "0 0");
 user_pref("full-screen-api.transition-duration.leave", "0 0");
 user_pref("full-screen-api.warning.timeout", 0);

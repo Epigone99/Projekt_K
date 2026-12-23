@@ -41,7 +41,7 @@ echo "[2/6] Mise à jour et installation des paquets Arch..."
 sudo pacman -Syu --noconfirm --needed \
     base-devel git curl rsync efibootmgr \
     hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
-    kitty wofi mako grim slurp wl-clipboard cliphist \
+    kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa \
     pipewire wireplumber pipewire-pulse pipewire-alsa playerctl \
     brightnessctl power-profiles-daemon networkmanager bluez bluez-utils \
     keepassxc rclone greetd neovim ripgrep fd discord \
@@ -102,6 +102,21 @@ ZSHPK
     fi
     chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.zshrc" || true
 fi
+
+for _rc in "${TARGET_HOME}/.bashrc" "${TARGET_HOME}/.zshrc"; do
+    [[ -f "$_rc" ]] || continue
+    if ! grep -q 'PK_FETCH_SHLVL' "$_rc"; then
+        cat >> "$_rc" <<'PKFETCH'
+
+# Project_K — Tarot Fastfetch
+if [[ $- == *i* && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+    PK_FETCH_SHLVL="$SHLVL"
+    "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
+fi
+PKFETCH
+        chown "${TARGET_USER}:${TARGET_USER}" "$_rc" || true
+    fi
+done
 
 if [[ "$PK_MODE" != "server" ]]; then
     sudo mkdir -p /etc/greetd

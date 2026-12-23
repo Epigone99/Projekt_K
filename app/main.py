@@ -408,10 +408,18 @@ class ProjectKWindow(Gtk.Window):
         self.btn_minimize.set_can_focus(False)
         self.btn_minimize.get_style_context().add_class("pk-win-btn")
         def _do_minimize(*_a: Any) -> None:
-            hw_py = PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py"
-            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("PROJECT_K_DRY_RUN") != "1" and hw_py.is_file():
-                subprocess.Popen([sys.executable, str(hw_py), "minimize"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
+            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("PROJECT_K_DRY_RUN") != "1":
+                for hw_py in (
+                    PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py",
+                    Path.home() / ".config" / "project_k" / "overlay-os" / "scripts" / "pk-hw.py",
+                ):
+                    if hw_py.is_file():
+                        subprocess.Popen(
+                            [sys.executable, str(hw_py), "minimize"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        return
             self.iconify()
 
         self.btn_minimize.connect("clicked", _do_minimize)

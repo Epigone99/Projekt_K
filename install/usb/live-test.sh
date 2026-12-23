@@ -231,7 +231,7 @@ if [[ "$PK_EDITION" == "server" ]]; then
 else
     PKGS=(
         hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
-        kitty wofi mako grim slurp wl-clipboard cliphist
+        kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa
         pipewire wireplumber pipewire-pulse alsa-utils playerctl brightnessctl
         networkmanager bluez bluez-utils power-profiles-daemon
         python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip
@@ -312,6 +312,21 @@ else
     echo '{"edition": "normal", "tty_only": false, "steam": true}' > "/home/${PK_USER}/.config/project_k/edition.json"
 fi
 chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.config"
+
+for _rc in "/home/${PK_USER}/.bashrc" "/home/${PK_USER}/.zshrc"; do
+    [[ -f "$_rc" ]] || touch "$_rc"
+    if ! grep -q 'PK_FETCH_SHLVL' "$_rc"; then
+        cat >> "$_rc" <<'PKFETCH'
+
+# Project_K — Tarot Fastfetch
+if [[ $- == *i* && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+    PK_FETCH_SHLVL="$SHLVL"
+    "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
+fi
+PKFETCH
+    fi
+    chown "${PK_USER}:${PK_USER}" "$_rc"
+done
 
 cat > "/home/${PK_USER}/.bash_profile" <<'EOF'
 [[ -f ~/.bashrc ]] && . ~/.bashrc

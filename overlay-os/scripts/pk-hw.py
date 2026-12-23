@@ -384,12 +384,30 @@ def _record_minimized_origin(address: str, ws_id: int) -> None:
         pass
 
 
-def minimize_active_window(dry_run: bool = False) -> Dict[str, Any]:
-    """Réduit proprement la fenêtre active vers `special:minimized` avec animation légère."""
+def minimize_active_window(dry_run: bool = False, address: Optional[str] = None) -> Dict[str, Any]:
+    """Réduit proprement la fenêtre active (ou ciblée via `address`) vers `special:minimized` avec animation légère."""
     if dry_run:
-        return {"action": "minimize", "geometry": [200, 150, 800, 500], "dry_run": True}
-    win = _hypr_query_json(b"j/activewindow") or {}
-    if not isinstance(win, dict) or not win.get("address"):
+        return {"action": "minimize", "address": address or "", "geometry": [200, 150, 800, 500], "dry_run": True}
+    target_addr = (address or "").strip()
+    if target_addr and not target_addr.startswith("0x"):
+        target_addr = f"0x{target_addr}"
+
+    win: Dict[str, Any] = {}
+    if target_addr:
+        clients = _hypr_query_json(b"j/clients") or []
+        if isinstance(clients, list):
+            for c in clients:
+                if isinstance(c, dict) and str(c.get("address") or "").strip().lower() == target_addr.lower():
+                    win = c
+                    break
+        if not win:
+            return {"action": "minimize", "ok": False, "reason": "window_not_found", "address": target_addr}
+    else:
+        raw_win = _hypr_query_json(b"j/activewindow") or {}
+        if isinstance(raw_win, dict):
+            win = raw_win
+
+    if not win or not win.get("address"):
         return {"action": "minimize", "ok": False, "reason": "no_active_window"}
     if is_ignorable_overlay_window(win):
         return {"action": "minimize", "ok": False, "reason": "ignored_overlay_window"}
@@ -402,13 +420,21 @@ def minimize_active_window(dry_run: bool = False) -> Dict[str, Any]:
     sz = win.get("size") if isinstance(win.get("size"), (list, tuple)) else [800, 500]
     x, y, w, h = int(at[0]), int(at[1]), int(sz[0]), int(sz[1])
     _notify_fx_minimize(x, y, w, h)
-    ok = _hypr_dispatch_cmd("dispatch movetoworkspacesilent special:minimized")
-    if not ok:
-        ok = _hypr_dispatch_cmd('dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })')
+    if target_addr:
+        ok = _hypr_dispatch_cmd(f"dispatch movetoworkspacesilent special:minimized,address:{addr}")
+        if not ok:
+            ok = _hypr_dispatch_cmd(
+                f'dispatch hl.dsp.window.move({{ workspace = "special:minimized", silent = true, window = "address:{addr}" }})'
+            )
+    else:
+        ok = _hypr_dispatch_cmd("dispatch movetoworkspacesilent special:minimized")
+        if not ok:
+            ok = _hypr_dispatch_cmd('dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })')
     if not ok and shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        rc = subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", "special:minimized"], capture_output=True, timeout=1.0).returncode
+        arg = f"special:minimized,address:{addr}" if target_addr else "special:minimized"
+        rc = subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", arg], capture_output=True, timeout=1.0).returncode
         ok = rc == 0
-    return {"action": "minimize", "ok": bool(ok), "geometry": [x, y, w, h]}
+    return {"action": "minimize", "ok": bool(ok), "address": addr, "geometry": [x, y, w, h]}
 
 
 def restore_minimized(dry_run: bool = False) -> Dict[str, Any]:
@@ -500,6 +526,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--init", action="store_true", help="Initialiser le profil matériel une seule fois si absent")
     parser.add_argument("--refresh", action="store_true", help="Forcer une nouvelle détection matérielle")
+    parser.add_argument("--address", type=str, default=None, help="Adresse Hyprland explicite (ex: 0x...) pour minimize")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", "--check", dest="self_test", action="store_true")
     args = parser.parse_args(argv)
@@ -599,7 +626,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(res, ensure_ascii=False))
         return 0
     if args.action == "minimize":
-        res = minimize_active_window(dry_run=dry)
+        res = minimize_active_window(dry_run=dry, address=args.address)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     if args.action == "restore-minimized":

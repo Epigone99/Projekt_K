@@ -149,7 +149,7 @@ except Exception:
 
 if [[ "$DO_INSTALL_DEPS" -eq 1 ]]; then
     if command -v pacman >/dev/null 2>&1; then
-        DEPS_CMD="sudo pacman -S --needed python-gobject python-cairo python-cryptography gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad kitty wofi rclone hyprland"
+        DEPS_CMD="sudo pacman -S --needed python-gobject python-cairo python-cryptography gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad kitty wofi fastfetch chafa rclone hyprland"
         DEPS_LABEL="Arch Linux"
     else
         DEPS_CMD="sudo apt-get install -y python3-gi python3-gi-cairo python3-cryptography gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good kitty wofi rclone hyprland"
@@ -388,12 +388,38 @@ ZSHPK
         cp -f "$EXPORT_DIR/overlay-os/wofi/style.css" "$TARGET_HOME/.config/wofi/style.css"
     fi
     cp -f "$PROJECT_ROOT/overlay-os/wofi/config" "$TARGET_HOME/.config/wofi/config"
-    mkdir -p "$TARGET_HOME/.config/gtk-3.0"
+    mkdir -p "$TARGET_HOME/.config/gtk-3.0" "$TARGET_HOME/.config/gtk-4.0"
     cat > "$TARGET_HOME/.config/gtk-3.0/settings.ini" <<'EOF'
 [Settings]
 gtk-application-prefer-dark-theme=1
 gtk-decoration-layout=:minimize,maximize,close
 EOF
+    cp -f "$TARGET_HOME/.config/gtk-3.0/settings.ini" "$TARGET_HOME/.config/gtk-4.0/settings.ini"
+    if [[ -d "$TARGET_HOME/.var/app/app.zen_browser.zen" ]]; then
+        mkdir -p "$TARGET_HOME/.var/app/app.zen_browser.zen/config/gtk-3.0" "$TARGET_HOME/.var/app/app.zen_browser.zen/config/gtk-4.0"
+        cp -f "$TARGET_HOME/.config/gtk-3.0/settings.ini" "$TARGET_HOME/.var/app/app.zen_browser.zen/config/gtk-3.0/settings.ini"
+        cp -f "$TARGET_HOME/.config/gtk-3.0/settings.ini" "$TARGET_HOME/.var/app/app.zen_browser.zen/config/gtk-4.0/settings.ini"
+    fi
+    if [[ -d "$PROJECT_ROOT/overlay-os/fastfetch" ]]; then
+        mkdir -p "$CFG_DIR/overlay-os/fastfetch"
+        cp -rf "$PROJECT_ROOT/overlay-os/fastfetch/." "$CFG_DIR/overlay-os/fastfetch/"
+        chmod +x "$CFG_DIR/overlay-os/fastfetch/pk-fetch.sh" 2>/dev/null || true
+    fi
+    if [[ "${DRY_RUN:-0}" != "1" ]]; then
+        for _rc in "$TARGET_HOME/.bashrc" "$TARGET_HOME/.zshrc"; do
+            [[ -f "$_rc" ]] || continue
+            if ! grep -q 'PK_FETCH_SHLVL' "$_rc"; then
+                cat >> "$_rc" <<'PKFETCH'
+
+# Project_K — Tarot Fastfetch
+if [[ $- == *i* && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+    PK_FETCH_SHLVL="$SHLVL"
+    "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
+fi
+PKFETCH
+            fi
+        done
+    fi
     if [[ -f "$EXPORT_DIR/overlay-os/gtk-3.0/gtk.css" ]]; then
         cp -f "$EXPORT_DIR/overlay-os/gtk-3.0/gtk.css" "$TARGET_HOME/.config/gtk-3.0/gtk.css"
     fi

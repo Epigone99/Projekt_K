@@ -333,6 +333,15 @@ def deploy_to_profile(
     _copy_regular_file(user_js_src, resolved_prof / "user.js")
 
     if home_dir is not None:
+        fp_zen_cfg = home_dir.resolve() / ".var" / "app" / "app.zen_browser.zen" / "config"
+        if (home_dir.resolve() / ".var" / "app" / "app.zen_browser.zen").is_dir():
+            settings_ini = "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-decoration-layout=:minimize,maximize,close\n"
+            for gtk_sub in ("gtk-3.0", "gtk-4.0"):
+                cfg_d = fp_zen_cfg / gtk_sub
+                cfg_d.mkdir(parents=True, exist_ok=True)
+                (cfg_d / "settings.ini").write_text(settings_ini, encoding="utf-8")
+
+    if home_dir is not None:
         token_path = home_dir.resolve() / ".config" / "project_k" / "vault_bridge_token"
     elif te.config_path.parent.resolve() != (PROJECT_ROOT / "config").resolve():
         token_path = te.config_path.parent.resolve() / "vault_bridge_token"

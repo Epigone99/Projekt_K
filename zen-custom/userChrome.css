@@ -104,3 +104,40 @@ browser {
     border: 1px solid var(--pk-accent) !important;
     border-radius: var(--pk-radius) !important;
 }
+
+/* Contrôles de fenêtre complets (Réduire / Agrandir / Fermer) toujours accessibles */
+.titlebar-buttonbox-container,
+.titlebar-buttonbox {
+    display: flex !important;
+    visibility: visible !important;
+    align-items: center !important;
+    gap: 4px !important;
+}
+
+.titlebar-buttonbox .titlebar-min,
+.titlebar-buttonbox .titlebar-max,
+.titlebar-buttonbox .titlebar-restore,
+.titlebar-buttonbox .titlebar-close {
+    display: inline-flex !important;
+    visibility: visible !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-width: 26px !important;
+    min-height: 24px !important;
+    padding: 4px 7px !important;
+    border-radius: var(--pk-radius, 6px) !important;
+    color: var(--pk-fg, #f4f4f5) !important;
+    background-color: transparent !important;
+}
+
+.titlebar-buttonbox .titlebar-min:hover,
+.titlebar-buttonbox .titlebar-max:hover,
+.titlebar-buttonbox .titlebar-restore:hover {
+    background-color: color-mix(in srgb, var(--pk-accent, #ffffff) 16%, transparent) !important;
+    color: var(--pk-accent, #ffffff) !important;
+}
+
+.titlebar-buttonbox .titlebar-close:hover {
+    background-color: rgba(239, 68, 68, 0.82) !important;
+    color: #ffffff !important;
+}

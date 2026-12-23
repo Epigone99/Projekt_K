@@ -3276,6 +3276,81 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertIn("pacman -Rdd --noconfirm gcc pkgconf", usb_txt)
         self.assertIn('ln -sfn "$_wf"', usb_txt)
 
+    def test_ux_minimize_workspaces_fx_notify_lock_and_tarot_fetch(self) -> None:
+        """Garde UX/Perf/Esthétique : minimize universel, WS sans fuite, FX aligné, notifs hairline, lock cyberpunk, tarot fetch."""
+        import importlib.util
+        import subprocess
+        import cairo
+
+        # 1. Hyprland Lua & conf : minimize natif, hide_special, unpin notify-center, slide rapide
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn('hl.on("window.minimize"', lua_txt)
+        self.assertIn('hl.on("window.pin"', lua_txt)
+        self.assertIn("hide_special_on_workspace_change = true", lua_txt)
+        self.assertIn('style = "slide"', lua_txt)
+        self.assertNotIn('name  = "pk-notify-center",\n    match = { title = "^(PROJECT_K // NOTIFY CENTER)$" },\n    float = true, pin = true', lua_txt)
+
+        conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
+        self.assertIn("hide_special_on_workspace_change = true", conf_txt)
+        self.assertIn("animation = workspaces,  1, 1.9, pkExpoOut, slide", conf_txt)
+
+        # 2. pk-hw.py accepte --address en dry-run
+        hw_spec = importlib.util.spec_from_file_location("pk_hw_addr_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
+        assert hw_spec and hw_spec.loader
+        hw_mod = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(hw_mod)
+        mres = hw_mod.minimize_active_window(dry_run=True, address="0x1234")
+        self.assertTrue(mres.get("dry_run"))
+        self.assertEqual(mres.get("address"), "0x1234")
+
+        # 3. Zen Browser bouton réduire visible
+        zen_css = (REPO_ROOT / "zen-custom" / "userChrome.css").read_text(encoding="utf-8")
+        self.assertIn(".titlebar-buttonbox .titlebar-min", zen_css)
+        self.assertIn("display: inline-flex !important;", zen_css)
+
+        # 4. Décodage async fond d'écran + cache par adresse FX + fermeture tiroir notif sur WS
+        swall_txt = (REPO_ROOT / "native" / "shelld_wall.c").read_text(encoding="utf-8")
+        self.assertIn("#define WALL_CACHE_CAP 2", swall_txt)
+        self.assertIn("g_thread_new", swall_txt)
+        self.assertIn("WALL_EVICT_DELAY_MS", swall_txt)
+
+        sfx_txt = (REPO_ROOT / "native" / "shelld_fx.c").read_text(encoding="utf-8")
+        self.assertIn("FX_RECT_CACHE_CAP", sfx_txt)
+        self.assertIn("0.94 + 0.06 * e", sfx_txt)
+        self.assertIn("query_hypr_client_rect", sfx_txt)
+
+        sbar_txt = (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8")
+        self.assertIn("shelld_notify_on_workspace_changed()", sbar_txt)
+        self.assertIn("schedule_task_sync", sbar_txt)
+
+        # 5. _NotifyIcon hairline dessine tous les kinds sans erreur
+        n_spec = importlib.util.spec_from_file_location("pk_notify_ico_t", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py"))
+        assert n_spec and n_spec.loader
+        n_mod = importlib.util.module_from_spec(n_spec)
+        n_spec.loader.exec_module(n_mod)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 20, 20)
+        ctx = cairo.Context(surf)
+        for kind in ("bell", "bell_off", "trash", "close", "badge", "critical", "low"):
+            ico = n_mod._NotifyIcon(kind, (244, 244, 245), size=16)
+            ico._on_draw(ico, ctx)
+
+        # 6. Hyprlock cyberpunk minimaliste sans options obsolètes
+        hl_txt = (REPO_ROOT / "overlay-os" / "lock" / "hyprlock.conf").read_text(encoding="utf-8")
+        for token in ("shape {", "path = screenshot", "blur_passes", "SYS // PROJECT_K", "ACCESS KEY"):
+            self.assertIn(token, hl_txt)
+        for obsolete in ("disable_loading_bar", "grace", "no_fade_in"):
+            self.assertNotIn(obsolete, hl_txt)
+
+        # 7. Fastfetch deck de tarot cyberpunk complet + syntaxe bash valide
+        ff_dir = REPO_ROOT / "overlay-os" / "fastfetch"
+        self.assertTrue((ff_dir / "config.jsonc").is_file())
+        fetch_sh = ff_dir / "pk-fetch.sh"
+        self.assertTrue(fetch_sh.is_file())
+        rc = subprocess.run(["bash", "-n", str(fetch_sh)], capture_output=True, text=True).returncode
+        self.assertEqual(rc, 0)
+        cards = sorted((ff_dir / "tarot").glob("*.png"))
+        self.assertGreaterEqual(len(cards), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

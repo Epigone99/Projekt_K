@@ -16,10 +16,18 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define CYBER_ANIM_MS 210.0
-#define MINIMAL_ANIM_MS 180.0
+#define CYBER_ANIM_MS 220.0
+#define MINIMAL_ANIM_MS 190.0
+#define CLOSE_ANIM_MS 180.0
 #define MINIMIZE_ANIM_MS 210.0
 #define SNAP_HUD_MS 540.0
+#define FX_RECT_CACHE_CAP 16
+
+typedef struct {
+    char addr[32];
+    double x, y, w, h;
+    guint64 stamp;
+} FxRectEntry;
 
 typedef enum {
     FX_NONE = 0,
@@ -40,8 +48,10 @@ static double g_ac_r = 0.88, g_ac_g = 0.90, g_ac_b = 0.94;
 static double g_rounding = 12.0;
 static char g_hud_label[80] = {0};
 
-static double g_last_wx = 0.0, g_last_wy = 0.0, g_last_ww = 0.0, g_last_wh = 0.0;
-static int g_has_last_rect = 0;
+static FxRectEntry g_rect_cache[FX_RECT_CACHE_CAP];
+static guint64 g_rect_stamp = 1;
+static char g_probe_addr[32] = {0};
+static int g_probe_retries = 0;
 
 static gint64 g_start_us = 0;
 static guint g_timer_id = 0;
@@ -88,22 +98,111 @@ static int parse_hypr_rect(const char *json, double *x, double *y, double *w, do
     return 1;
 }
 
-static void fallback_center_rect(double *x, double *y, double *w, double *h) {
-    int sw = 1440, sh = 900;
-    shelld_get_monitor_size(&sw, &sh);
-    *w = sw * 0.52;
-    *h = sh * 0.54;
-    *x = (sw - *w) * 0.5;
-    *y = (sh - *h) * 0.5;
+static void normalize_addr(const char *raw, char *out, size_t cap) {
+    if (!out || cap < 4) return;
+    out[0] = '\0';
+    if (!raw || !*raw) return;
+    while (*raw && isspace((unsigned char)*raw)) raw++;
+    const char *src = raw;
+    if (strncmp(src, "0x", 2) == 0 || strncmp(src, "0X", 2) == 0) src += 2;
+    out[0] = '0'; out[1] = 'x';
+    size_t n = 2;
+    while (*src && *src != ',' && *src != '\n' && *src != '\r' && isxdigit((unsigned char)*src) && n + 1 < cap) {
+        out[n++] = (char)tolower((unsigned char)*src++);
+    }
+    out[n] = '\0';
+    if (n <= 2) out[0] = '\0';
+}
+
+static void rect_cache_put(const char *addr, double x, double y, double w, double h) {
+    if (!addr || !*addr || w < 60.0 || h < 60.0) return;
+    int free_idx = -1, lru_idx = 0;
+    guint64 min_s = G_MAXUINT64;
+    for (int i = 0; i < FX_RECT_CACHE_CAP; i++) {
+        if (g_rect_cache[i].addr[0] && strcmp(g_rect_cache[i].addr, addr) == 0) {
+            g_rect_cache[i].x = x; g_rect_cache[i].y = y; g_rect_cache[i].w = w; g_rect_cache[i].h = h;
+            g_rect_cache[i].stamp = g_rect_stamp++;
+            return;
+        }
+        if (!g_rect_cache[i].addr[0] && free_idx < 0) free_idx = i;
+        if (g_rect_cache[i].stamp < min_s) { min_s = g_rect_cache[i].stamp; lru_idx = i; }
+    }
+    int slot = (free_idx >= 0) ? free_idx : lru_idx;
+    snprintf(g_rect_cache[slot].addr, sizeof(g_rect_cache[slot].addr), "%s", addr);
+    g_rect_cache[slot].x = x; g_rect_cache[slot].y = y; g_rect_cache[slot].w = w; g_rect_cache[slot].h = h;
+    g_rect_cache[slot].stamp = g_rect_stamp++;
+}
+
+static int rect_cache_take(const char *addr, double *x, double *y, double *w, double *h, int erase) {
+    if (!addr || !*addr) return 0;
+    for (int i = 0; i < FX_RECT_CACHE_CAP; i++) {
+        if (g_rect_cache[i].addr[0] && strcmp(g_rect_cache[i].addr, addr) == 0) {
+            if (x) *x = g_rect_cache[i].x;
+            if (y) *y = g_rect_cache[i].y;
+            if (w) *w = g_rect_cache[i].w;
+            if (h) *h = g_rect_cache[i].h;
+            if (erase) g_rect_cache[i].addr[0] = '\0';
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int query_hypr_active_rect(double *x, double *y, double *w, double *h) {
     char buf[4096];
     if (!shelld_hypr_query("j/activewindow", buf, sizeof(buf))) return 0;
     if (parse_hypr_rect(buf, x, y, w, h)) {
-        g_last_wx = *x; g_last_wy = *y; g_last_ww = *w; g_last_wh = *h;
-        g_has_last_rect = 1;
+        char raw_addr[40] = {0}, norm[32] = {0};
+        if (shelld_json_get_string(buf, "address", raw_addr, sizeof(raw_addr))) {
+            normalize_addr(raw_addr, norm, sizeof(norm));
+            rect_cache_put(norm, *x, *y, *w, *h);
+        }
         return 1;
+    }
+    return 0;
+}
+
+static int query_hypr_client_rect(const char *target_addr, double *x, double *y, double *w, double *h) {
+    if (!target_addr || !*target_addr) return 0;
+    static char cl_buf[65536];
+    if (!shelld_hypr_query("j/clients", cl_buf, sizeof(cl_buf))) return 0;
+    const char *p = cl_buf;
+    while ((p = strchr(p, '{')) != NULL) {
+        int depth = 0, in_s = 0, esc = 0;
+        const char *end = NULL;
+        for (const char *q = p; *q; q++) {
+            if (in_s) {
+                if (esc) esc = 0;
+                else if (*q == '\\') esc = 1;
+                else if (*q == '"') in_s = 0;
+            } else {
+                if (*q == '"') in_s = 1;
+                else if (*q == '{') depth++;
+                else if (*q == '}' && --depth == 0) { end = q; break; }
+            }
+        }
+        if (!end) break;
+        size_t len = (size_t)(end - p + 1);
+        if (len < 4096) {
+            char slice[4096];
+            memcpy(slice, p, len);
+            slice[len] = '\0';
+            char raw_a[40] = {0}, norm_a[32] = {0};
+            if (shelld_json_get_string(slice, "address", raw_a, sizeof(raw_a))) {
+                normalize_addr(raw_a, norm_a, sizeof(norm_a));
+                if (strcmp(norm_a, target_addr) == 0) {
+                    int mapped = 0;
+                    (void)shelld_json_get_bool(slice, "mapped", &mapped);
+                    if (!mapped) return 0;
+                    if (parse_hypr_rect(slice, x, y, w, h)) {
+                        rect_cache_put(norm_a, *x, *y, *w, *h);
+                        return 1;
+                    }
+                    return 0;
+                }
+            }
+        }
+        p = end + 1;
     }
     return 0;
 }
@@ -159,10 +258,13 @@ static void render_window_fx(cairo_t *cr, double t, int opening) {
         : (1.0 - pow(t, 1.35));
     if (alpha <= 0.015) return;
 
-    double pad = opening ? ((1.0 - e) * 8.0) : (e * 8.0);
-    double bx = g_rx - pad, by = g_ry - pad;
-    double bw = fmax(4.0, g_rw + pad * 2.0), bh = fmax(4.0, g_rh + pad * 2.0);
-    double rr = fmax(0.0, g_rounding + (pad * 0.25));
+    /* Synchronisé avec Hyprland `popin 94%` pour un alignement bord-à-bord sans décalage */
+    double scale = opening ? (0.94 + 0.06 * e) : (1.0 - 0.06 * e);
+    double bw = fmax(4.0, g_rw * scale);
+    double bh = fmax(4.0, g_rh * scale);
+    double bx = g_rx + (g_rw - bw) * 0.5;
+    double by = g_ry + (g_rh - bh) * 0.5;
+    double rr = fmax(0.0, g_rounding * scale);
 
     draw_round_rect(cr, bx + 0.5, by + 0.5, fmax(1.0, bw - 1.0), fmax(1.0, bh - 1.0), rr);
     cairo_set_line_width(cr, 3.2);
@@ -344,24 +446,14 @@ static void show_overlay(void) {
     if (g_timer_id == 0) g_timer_id = g_timeout_add(16, on_anim_tick, NULL);
 }
 
-static void trigger_window_fx(int opening) {
-    if (!g_win || !g_area) return;
+static void start_window_fx_rect(int opening, double rx, double ry, double rw, double rh) {
+    if (!g_win || !g_area || rw < 60.0 || rh < 60.0) return;
     PkFxStyle st = shelld_bar_cfg_get()->fx_style;
     if (st == PK_FX_STYLE_OFF) return;
-    double rx = 0, ry = 0, rw = 0, rh = 0;
-    if (opening) {
-        if (!query_hypr_active_rect(&rx, &ry, &rw, &rh)) fallback_center_rect(&rx, &ry, &rw, &rh);
-    } else {
-        if (g_has_last_rect && g_last_ww >= 60.0 && g_last_wh >= 60.0) {
-            rx = g_last_wx; ry = g_last_wy; rw = g_last_ww; rh = g_last_wh;
-        } else if (!query_hypr_active_rect(&rx, &ry, &rw, &rh)) {
-            fallback_center_rect(&rx, &ry, &rw, &rh);
-        }
-    }
     sync_theme_colors();
     g_active_style = st;
     g_mode = opening ? FX_WINDOW_OPEN : FX_WINDOW_CLOSE;
-    g_anim_ms = (st == PK_FX_STYLE_MINIMAL) ? MINIMAL_ANIM_MS : CYBER_ANIM_MS;
+    g_anim_ms = opening ? ((st == PK_FX_STYLE_MINIMAL) ? MINIMAL_ANIM_MS : CYBER_ANIM_MS) : CLOSE_ANIM_MS;
     g_rx = rx; g_ry = ry; g_rw = rw; g_rh = rh;
     g_hud_label[0] = '\0';
     show_overlay();
@@ -390,7 +482,14 @@ static void trigger_snap_hud(double x, double y, double w, double h, const char 
 static gboolean on_delayed_open_fx(gpointer data) {
     (void)data;
     g_open_delay_id = 0;
-    trigger_window_fx(1);
+    double rx = 0, ry = 0, rw = 0, rh = 0;
+    if (query_hypr_client_rect(g_probe_addr, &rx, &ry, &rw, &rh)) {
+        start_window_fx_rect(1, rx, ry, rw, rh);
+        return G_SOURCE_REMOVE;
+    }
+    if (++g_probe_retries <= 3) {
+        g_open_delay_id = g_timeout_add(25, on_delayed_open_fx, NULL);
+    }
     return G_SOURCE_REMOVE;
 }
 
@@ -398,11 +497,25 @@ void shelld_fx_on_hypr_event(const char *line) {
     if (!line) return;
     if (strncmp(line, "openwindow>>", 12) == 0) {
         if (!strstr(line, "PROJECT_K //") && !strstr(line, ",wofi,") && !strstr(line, ",pk-shelld,")) {
-            if (g_open_delay_id == 0) g_open_delay_id = g_timeout_add(18, on_delayed_open_fx, NULL);
+            char norm[32] = {0};
+            normalize_addr(line + 12, norm, sizeof(norm));
+            if (norm[0]) {
+                snprintf(g_probe_addr, sizeof(g_probe_addr), "%s", norm);
+                g_probe_retries = 0;
+                if (g_open_delay_id) g_source_remove(g_open_delay_id);
+                g_open_delay_id = g_timeout_add(45, on_delayed_open_fx, NULL);
+            }
         }
     } else if (strncmp(line, "closewindow>>", 13) == 0) {
-        if (g_mode != FX_SNAP_HUD && g_mode != FX_MINIMIZE) trigger_window_fx(0);
-    } else if (strncmp(line, "activewindowv2>>", 16) == 0) {
+        if (g_mode != FX_SNAP_HUD && g_mode != FX_MINIMIZE) {
+            char norm[32] = {0};
+            normalize_addr(line + 13, norm, sizeof(norm));
+            double rx = 0, ry = 0, rw = 0, rh = 0;
+            if (rect_cache_take(norm, &rx, &ry, &rw, &rh, 1)) {
+                start_window_fx_rect(0, rx, ry, rw, rh);
+            }
+        }
+    } else if (strncmp(line, "activewindowv2>>", 16) == 0 || strncmp(line, "movewindow>>", 12) == 0) {
         double ax = 0, ay = 0, aw = 0, ah = 0;
         (void)query_hypr_active_rect(&ax, &ay, &aw, &ah);
     }

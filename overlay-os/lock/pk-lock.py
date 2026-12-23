@@ -236,36 +236,72 @@ class LockScreenWindow(Gtk.Window):
     def _apply_css(self) -> None:
         t = self.te.get_active_theme()
         c = t["colors"]
+        ar, ag, ab = _hex_to_rgb(c.get("accent", "#ffffff"))
+        pr, pg, pb = c.get("panel_rgb", (14, 15, 20))
+        rr = 10 if str(self.te.get_window_rounding_mode()).lower() == "rounded" else 2
         prov = Gtk.CssProvider()
         prov.load_from_data(
             f"""
             window, box {{
                 font-family: "JetBrains Mono", "Monospace", monospace;
             }}
+            .pk-lock-card {{
+                background-color: rgba({pr}, {pg}, {pb}, 0.78);
+                border: 1px solid rgba({ar}, {ag}, {ab}, 0.36);
+                border-radius: {rr}px;
+                padding: 32px 44px;
+            }}
             .pk-lock-time {{
-                font-size: 48px;
+                font-size: 68px;
                 font-weight: bold;
                 color: {c.get("fg", "#f4f4f5")};
-                letter-spacing: 2px;
+                letter-spacing: 3px;
+            }}
+            .pk-lock-badge {{
+                font-size: 10px;
+                font-weight: bold;
+                color: {c.get("accent", "#ffffff")};
+                letter-spacing: 1.8px;
             }}
             .pk-lock-sub {{
-                font-size: 12px;
-                color: {c.get("muted", "#a1a1aa")};
-                letter-spacing: 1px;
+                font-size: 10.5px;
+                color: {c.get("fg_muted", c.get("muted", "#a1a1aa"))};
+                letter-spacing: 1.4px;
+            }}
+            .pk-lock-sep {{
+                background-color: rgba({ar}, {ag}, {ab}, 0.22);
+                min-height: 1px;
             }}
             .pk-lock-err {{
-                font-size: 12px;
+                font-size: 11px;
+                font-weight: bold;
                 color: {c.get("danger", "#ef4444")};
+                letter-spacing: 1.1px;
             }}
             entry.pk-lock-entry {{
                 background-image: none;
-                background-color: rgba(255, 255, 255, 0.04);
+                background-color: rgba(8, 9, 12, 0.88);
                 color: {c.get("fg", "#f4f4f5")};
-                border: 1px solid {c.get("accent", "#ffffff")};
-                border-radius: 2px;
-                padding: 8px 14px;
-                font-size: 13px;
+                border: 1px solid rgba({ar}, {ag}, {ab}, 0.44);
+                border-radius: {rr}px;
+                padding: 10px 14px;
+                font-size: 12.5px;
                 box-shadow: none;
+            }}
+            button.pk-lock-btn {{
+                background-image: none;
+                background-color: rgba({ar}, {ag}, {ab}, 0.10);
+                color: {c.get("accent", "#ffffff")};
+                border: 1px solid rgba({ar}, {ag}, {ab}, 0.42);
+                border-radius: {rr}px;
+                padding: 8px 18px;
+                font-size: 11px;
+                font-weight: bold;
+                letter-spacing: 1.4px;
+                box-shadow: none;
+            }}
+            button.pk-lock-btn:hover {{
+                background-color: rgba({ar}, {ag}, {ab}, 0.20);
             }}
             """.encode("utf-8")
         )
@@ -274,37 +310,66 @@ class LockScreenWindow(Gtk.Window):
             Gtk.StyleContext.add_provider_for_screen(scr, prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
     def _build_ui(self) -> None:
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        outer.set_margin_start(28)
+        outer.set_margin_end(28)
+        outer.set_margin_top(22)
+        outer.set_margin_bottom(22)
         self.add(outer)
 
+        # Barre télémétrie supérieure
+        hud_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_sys = Gtk.Label(label="SYS // PROJECT_K", xalign=0)
+        lbl_sys.get_style_context().add_class("pk-lock-sub")
+        lbl_sec = Gtk.Label(label="SEC-LOCK // ACTIVE", xalign=1)
+        lbl_sec.get_style_context().add_class("pk-lock-badge")
+        hud_top.pack_start(lbl_sys, True, True, 0)
+        hud_top.pack_end(lbl_sec, False, False, 0)
+        outer.pack_start(hud_top, False, False, 0)
+
+        # Monolithe central verre obsidienne
         center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         center.set_valign(Gtk.Align.CENTER)
         center.set_halign(Gtk.Align.CENTER)
+        center.set_size_request(440, -1)
+        center.get_style_context().add_class("pk-lock-card")
         outer.pack_start(center, True, True, 0)
+
+        lbl_user = Gtk.Label(label=f"AUTH REQUIRED // {self.user.upper()}")
+        lbl_user.get_style_context().add_class("pk-lock-badge")
+        center.pack_start(lbl_user, False, False, 0)
+
+        sep1 = Gtk.Box()
+        sep1.get_style_context().add_class("pk-lock-sep")
+        center.pack_start(sep1, False, False, 2)
 
         self.lbl_time = Gtk.Label(label=time.strftime("%H:%M:%S"))
         self.lbl_time.get_style_context().add_class("pk-lock-time")
-        center.pack_start(self.lbl_time, False, False, 0)
+        center.pack_start(self.lbl_time, False, False, 2)
 
-        lbl_user = Gtk.Label(label=f"PROJECT_K // SESSION VERROUILLÉE ({self.user})")
-        lbl_user.get_style_context().add_class("pk-lock-sub")
-        center.pack_start(lbl_user, False, False, 0)
+        lbl_date = Gtk.Label(label=time.strftime("%a %d %b %Y").upper())
+        lbl_date.get_style_context().add_class("pk-lock-sub")
+        center.pack_start(lbl_date, False, False, 0)
 
         self.entry = Gtk.Entry()
         self.entry.set_visibility(False)
         self.entry.set_width_chars(28)
         self.entry.set_alignment(0.5)
-        self.entry.set_placeholder_text("MOT DE PASSE...")
+        self.entry.set_placeholder_text("ACCESS KEY // ...")
         self.entry.get_style_context().add_class("pk-lock-entry")
         self.entry.connect("activate", self._on_submit)
-        center.pack_start(self.entry, False, False, 6)
+        center.pack_start(self.entry, False, False, 8)
 
-        btn_unlock = Gtk.Button(label="DÉVERROUILLER")
-        btn_unlock.get_style_context().add_class("pk-lock-entry")
+        btn_unlock = Gtk.Button(label="UNLOCK")
+        btn_unlock.get_style_context().add_class("pk-lock-btn")
         btn_unlock.connect("clicked", lambda *_: self._on_submit(self.entry))
         center.pack_start(btn_unlock, False, False, 2)
 
-        hint = f"Entrée pour déverrouiller (VM : {self.user})" if self.user in ("arch", "ubuntu") else "Entrée pour déverrouiller"
+        sep2 = Gtk.Box()
+        sep2.get_style_context().add_class("pk-lock-sep")
+        center.pack_start(sep2, False, False, 2)
+
+        hint = f"ENTER TO UNLOCK · VM: {self.user.upper()}" if self.user in ("arch", "ubuntu") else "ENTER TO UNLOCK  ·  ESC CLEAR"
         self.lbl_msg = Gtk.Label(label=hint)
         self.lbl_msg.get_style_context().add_class("pk-lock-sub")
         center.pack_start(self.lbl_msg, False, False, 0)

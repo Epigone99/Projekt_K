@@ -95,6 +95,7 @@ static BarIcon g_ico_ram, g_ico_net, g_ico_vol, g_ico_bat, g_ico_notif, g_ico_me
 static gboolean g_expanded = TRUE;
 static gboolean g_fullscreen = FALSE;
 static guint g_collapse_timer = 0;
+static guint g_task_sync_id = 0;
 static guint g_tick_id = 0;
 static int g_tick_idx = 0;
 static volatile gint g_bg_busy = 0;
@@ -791,6 +792,13 @@ static int is_ignored_task_client(const char *title, const char *cls) {
     return 0;
 }
 
+static gboolean on_coalesced_task_sync(gpointer data);
+
+static void schedule_task_sync(guint delay_ms) {
+    if (g_task_sync_id) g_source_remove(g_task_sync_id);
+    g_task_sync_id = g_timeout_add(delay_ms, on_coalesced_task_sync, NULL);
+}
+
 static void on_task_btn_clicked(GtkButton *b, gpointer data) {
     (void)b;
     int idx = GPOINTER_TO_INT(data);
@@ -800,8 +808,13 @@ static void on_task_btn_clicked(GtkButton *b, gpointer data) {
         char root[512], hw[600];
         shelld_resolve_project_root(root, sizeof(root));
         snprintf(hw, sizeof(hw), "%s/overlay-os/scripts/pk-hw.py", root);
-        char *argv[] = {"python3", hw, "minimize", NULL};
+        if (access(hw, R_OK) != 0) {
+            const char *home = getenv("HOME");
+            if (home && *home) snprintf(hw, sizeof(hw), "%s/.config/project_k/overlay-os/scripts/pk-hw.py", home);
+        }
+        char *argv[] = {"python3", hw, "minimize", "--address", (char *)t->address, NULL};
         shelld_spawn_detached(argv);
+        schedule_task_sync(120);
         return;
     }
     char c1[192], c2[224];
@@ -814,7 +827,9 @@ static void on_task_btn_clicked(GtkButton *b, gpointer data) {
     snprintf(c2, sizeof(c2), "dispatch hl.dsp.focus({ window = \"address:%s\" })", t->address);
     (void)shelld_hypr_dispatch(c1, c2);
     snprintf(c1, sizeof(c1), "dispatch alterzorder top,address:%s", t->address);
-    (void)shelld_hypr_dispatch(c1, NULL);
+    snprintf(c2, sizeof(c2), "dispatch hl.dsp.window.alter_zorder({ mode = \"top\", window = \"address:%s\" })", t->address);
+    (void)shelld_hypr_dispatch(c1, c2);
+    schedule_task_sync(120);
 }
 
 static void refresh_tasks(void) {
@@ -957,6 +972,14 @@ static void query_workspaces_and_rebuild(void) {
     rebuild_ws_strip(g_active_ws, g_pop_ws, g_pop_ws_len);
 }
 
+static gboolean on_coalesced_task_sync(gpointer data) {
+    (void)data;
+    g_task_sync_id = 0;
+    sync_fullscreen_state();
+    refresh_tasks();
+    return G_SOURCE_REMOVE;
+}
+
 void shelld_bar_on_hypr_event(const char *line) {
     if (!line || !g_win) return;
     int ws = parse_hypr_ws_event(line);
@@ -967,18 +990,17 @@ void shelld_bar_on_hypr_event(const char *line) {
         if (!found && g_pop_ws_len < MAX_WS_BTNS) g_pop_ws[g_pop_ws_len++] = ws;
         rebuild_ws_strip(g_active_ws, g_pop_ws, g_pop_ws_len);
         (void)shelld_wall_apply_workspace(ws);
-        sync_fullscreen_state();
-        refresh_tasks();
+        shelld_notify_on_workspace_changed();
+        schedule_task_sync(35);
     } else if (strncmp(line, "fullscreen>>", 12) == 0 ||
                strncmp(line, "closewindow>>", 13) == 0 ||
                strncmp(line, "activewindow>>", 14) == 0 ||
                strncmp(line, "activewindowv2>>", 16) == 0) {
-        sync_fullscreen_state();
-        refresh_tasks();
+        schedule_task_sync(25);
     } else if (strncmp(line, "openwindow>>", 12) == 0 ||
                strncmp(line, "movewindow>>", 12) == 0 ||
                strncmp(line, "windowtitle>>", 13) == 0) {
-        refresh_tasks();
+        schedule_task_sync(35);
     }
 }
 
@@ -1380,6 +1402,7 @@ void shelld_bar_cleanup(void) {
     if (g_tick_id) { g_source_remove(g_tick_id); g_tick_id = 0; }
     if (g_wave_anim_id) { g_source_remove(g_wave_anim_id); g_wave_anim_id = 0; }
     if (g_collapse_timer) { g_source_remove(g_collapse_timer); g_collapse_timer = 0; }
+    if (g_task_sync_id) { g_source_remove(g_task_sync_id); g_task_sync_id = 0; }
     if (g_ws_badge) { g_object_unref(g_ws_badge); g_ws_badge = NULL; }
     if (g_win) { gtk_widget_destroy(g_win); g_win = NULL; }
     if (g_css) { g_object_unref(g_css); g_css = NULL; }

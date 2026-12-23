@@ -123,6 +123,7 @@ void shelld_notify_on_theme_changed(void);
 void shelld_notify_get_status(int *out_dnd, int *out_unread, int *out_active, int *out_history);
 int  shelld_notify_toggle_dnd(void);
 void shelld_notify_toggle_center(void);
+void shelld_notify_on_workspace_changed(void);
 void shelld_notify_cleanup(void);
 int  shelld_notify_self_test(void);
 

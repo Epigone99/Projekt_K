@@ -18,8 +18,8 @@
 #include <unistd.h>
 
 #define WALL_CACHE_CAP 2
-#define WALL_FADE_MS 130.0
-#define WALL_EVICT_DELAY_MS 4000
+#define WALL_FADE_MS 100.0
+#define WALL_EVICT_DELAY_MS 45000
 
 typedef struct {
     char path[512];
@@ -30,8 +30,18 @@ typedef struct {
     guint64 stamp;
 } WallCacheEntry;
 
+typedef struct {
+    gint gen;
+    char path[512];
+    time_t mtime;
+    int width;
+    int height;
+    cairo_surface_t *surf;
+} WallDecodeJob;
+
 static WallCacheEntry g_cache[WALL_CACHE_CAP];
 static guint64 g_stamp_seq = 1;
+static volatile gint g_load_gen = 0;
 
 static GtkWidget *g_win = NULL;
 static GtkWidget *g_area = NULL;
@@ -144,14 +154,12 @@ static GdkPixbuf *load_pixbuf_capped(const char *path, int target_w, int target_
     return pb;
 }
 
-static cairo_surface_t *load_cached_surface(const char *path, int target_w, int target_h) {
+static gboolean on_fade_tick(gpointer data);
+
+static cairo_surface_t *lookup_cached_surface(const char *path, int target_w, int target_h, time_t *out_mtime) {
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return NULL;
-
-    int free_idx = -1;
-    int lru_idx = 0;
-    guint64 min_stamp = G_MAXUINT64;
-
+    if (out_mtime) *out_mtime = st.st_mtime;
     for (int i = 0; i < WALL_CACHE_CAP; i++) {
         if (g_cache[i].surf &&
             strcmp(g_cache[i].path, path) == 0 &&
@@ -161,29 +169,99 @@ static cairo_surface_t *load_cached_surface(const char *path, int target_w, int 
             g_cache[i].stamp = g_stamp_seq++;
             return g_cache[i].surf;
         }
+    }
+    return NULL;
+}
+
+static void cache_insert_surface(const char *path, time_t mtime, int target_w, int target_h, cairo_surface_t *surf) {
+    if (!path || !surf) return;
+    int free_idx = -1;
+    int lru_idx = 0;
+    guint64 min_stamp = G_MAXUINT64;
+    for (int i = 0; i < WALL_CACHE_CAP; i++) {
+        if (g_cache[i].surf &&
+            strcmp(g_cache[i].path, path) == 0 &&
+            g_cache[i].mtime == mtime &&
+            g_cache[i].width == target_w &&
+            g_cache[i].height == target_h) {
+            g_cache[i].stamp = g_stamp_seq++;
+            return;
+        }
         if (!g_cache[i].surf && free_idx < 0) free_idx = i;
         if (g_cache[i].stamp < min_stamp) {
             min_stamp = g_cache[i].stamp;
             lru_idx = i;
         }
     }
-
-    GdkPixbuf *pb = load_pixbuf_capped(path, target_w, target_h);
-    if (!pb) return NULL;
-    cairo_surface_t *surf = pixbuf_to_surface(pb, target_w, target_h);
-    g_object_unref(pb);
-    shelld_trim_memory();
-    if (!surf) return NULL;
-
     int slot = (free_idx >= 0) ? free_idx : lru_idx;
     if (g_cache[slot].surf) cairo_surface_destroy(g_cache[slot].surf);
     snprintf(g_cache[slot].path, sizeof(g_cache[slot].path), "%s", path);
-    g_cache[slot].mtime = st.st_mtime;
+    g_cache[slot].mtime = mtime;
     g_cache[slot].width = target_w;
     g_cache[slot].height = target_h;
-    g_cache[slot].surf = surf;
+    g_cache[slot].surf = cairo_surface_reference(surf);
     g_cache[slot].stamp = g_stamp_seq++;
-    return surf;
+}
+
+static void apply_ready_surface(const char *path, cairo_surface_t *next) {
+    if (!next || !path) return;
+    if (g_prev_surf) {
+        cairo_surface_destroy(g_prev_surf);
+        g_prev_surf = NULL;
+    }
+    if (g_curr_surf) {
+        g_prev_surf = cairo_surface_reference(g_curr_surf);
+        cairo_surface_destroy(g_curr_surf);
+        g_curr_surf = NULL;
+    }
+    g_curr_surf = cairo_surface_reference(next);
+    snprintf(g_curr_path, sizeof(g_curr_path), "%s", path);
+
+    if (g_win && !gtk_widget_get_visible(g_win)) gtk_widget_show_all(g_win);
+    if (g_prev_surf) {
+        g_fade_start_us = g_get_monotonic_time();
+        if (g_fade_timer_id == 0) {
+            g_fade_timer_id = g_timeout_add(16, on_fade_tick, NULL);
+        }
+    } else {
+        g_fade_start_us = 0;
+        if (g_evict_timer_id) g_source_remove(g_evict_timer_id);
+        g_evict_timer_id = g_timeout_add(WALL_EVICT_DELAY_MS, on_evict_timer, NULL);
+    }
+    if (g_area) gtk_widget_queue_draw(g_area);
+}
+
+static gboolean on_wall_decoded_idle(gpointer data) {
+    WallDecodeJob *job = (WallDecodeJob *)data;
+    if (!job) return G_SOURCE_REMOVE;
+    gint cur_gen = g_atomic_int_get(&g_load_gen);
+    if (job->surf) {
+        if (job->gen == cur_gen && !g_solid_black) {
+            cache_insert_surface(job->path, job->mtime, job->width, job->height, job->surf);
+            apply_ready_surface(job->path, job->surf);
+        }
+        cairo_surface_destroy(job->surf);
+    }
+    g_free(job);
+    shelld_trim_memory();
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer wall_decode_thread(gpointer data) {
+    WallDecodeJob *job = (WallDecodeJob *)data;
+    if (!job) return NULL;
+    gint cur_gen = g_atomic_int_get(&g_load_gen);
+    if (job->gen != cur_gen) {
+        g_free(job);
+        return NULL;
+    }
+    GdkPixbuf *pb = load_pixbuf_capped(job->path, job->width, job->height);
+    if (pb) {
+        job->surf = pixbuf_to_surface(pb, job->width, job->height);
+        g_object_unref(pb);
+    }
+    g_idle_add(on_wall_decoded_idle, job);
+    return NULL;
 }
 
 static gboolean on_fade_tick(gpointer data) {
@@ -220,36 +298,42 @@ int shelld_wall_set_path(const char *path) {
         if (aw >= 64 && ah >= 64) { tw = aw; th = ah; }
     }
 
-    cairo_surface_t *next = load_cached_surface(path, tw, th);
-    if (!next) return 0;
+    time_t mt = 0;
+    cairo_surface_t *cached = lookup_cached_surface(path, tw, th, &mt);
+    if (cached) {
+        g_atomic_int_inc(&g_load_gen);
+        apply_ready_surface(path, cached);
+        return 1;
+    }
+    if (access(path, R_OK) != 0) return 0;
 
-    if (g_prev_surf) {
-        cairo_surface_destroy(g_prev_surf);
-        g_prev_surf = NULL;
+    gint gen = g_atomic_int_add(&g_load_gen, 1) + 1;
+    WallDecodeJob *job = g_new0(WallDecodeJob, 1);
+    job->gen = gen;
+    snprintf(job->path, sizeof(job->path), "%s", path);
+    job->mtime = mt;
+    job->width = tw;
+    job->height = th;
+    GThread *th_dec = g_thread_new("pk-wall-dec", wall_decode_thread, job);
+    if (th_dec) {
+        g_thread_unref(th_dec);
+        return 1;
     }
-    if (g_curr_surf) {
-        g_prev_surf = cairo_surface_reference(g_curr_surf);
-        cairo_surface_destroy(g_curr_surf);
-        g_curr_surf = NULL;
-    }
-    g_curr_surf = cairo_surface_reference(next);
-    snprintf(g_curr_path, sizeof(g_curr_path), "%s", path);
-
-    if (g_prev_surf) {
-        g_fade_start_us = g_get_monotonic_time();
-        if (g_fade_timer_id == 0) {
-            g_fade_timer_id = g_timeout_add(16, on_fade_tick, NULL);
-        }
-    } else {
-        g_fade_start_us = 0;
-        if (g_evict_timer_id) g_source_remove(g_evict_timer_id);
-        g_evict_timer_id = g_timeout_add(WALL_EVICT_DELAY_MS, on_evict_timer, NULL);
-    }
-    if (g_area) gtk_widget_queue_draw(g_area);
+    GdkPixbuf *pb = load_pixbuf_capped(path, tw, th);
+    if (!pb) { g_free(job); return 0; }
+    cairo_surface_t *surf = pixbuf_to_surface(pb, tw, th);
+    g_object_unref(pb);
+    g_free(job);
+    if (!surf) return 0;
+    cache_insert_surface(path, mt, tw, th, surf);
+    apply_ready_surface(path, surf);
+    cairo_surface_destroy(surf);
+    shelld_trim_memory();
     return 1;
 }
 
 void shelld_wall_hide(void) {
+    g_atomic_int_inc(&g_load_gen);
     if (g_fade_timer_id) { g_source_remove(g_fade_timer_id); g_fade_timer_id = 0; }
     if (g_evict_timer_id) { g_source_remove(g_evict_timer_id); g_evict_timer_id = 0; }
     g_fade_start_us = 0;

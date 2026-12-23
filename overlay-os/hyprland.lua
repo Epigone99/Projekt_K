@@ -95,6 +95,7 @@ hl.env("MOZ_ENABLE_WAYLAND", "1")
 -- ─── Autostart ───
 hl.on("hyprland.start", function()
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
+    hl.exec_cmd("sh -c 'command -v gsettings >/dev/null 2>&1 && gsettings set org.gnome.desktop.wm.preferences button-layout \":minimize,maximize,close\" || true'")
     hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py --init")
     hl.exec_cmd("~/.config/project_k/overlay-os/cursor/pk-cursor.py && hyprctl setcursor Project_K_Cursor 24")
     hl.exec_cmd("sh -c 'for b in ~/.local/bin/pk-shelld ~/Project_k/native/bin/pk-shelld ~/Projekt_K/native/bin/pk-shelld; do if [ -x \"$b\" ]; then exec \"$b\"; fi; done; ~/.config/project_k/overlay-os/wallpaper/pk-wall.py --apply & ~/.config/project_k/overlay-os/notify/pk-notify.py --daemon & ~/.config/project_k/overlay-os/bar/pk-bar.py & ~/.config/project_k/overlay-os/avatar/pk-avatar.py & [ -x ~/Project_k/native/bin/pk-fx ] && ~/Project_k/native/bin/pk-fx & wait'")
@@ -159,6 +160,10 @@ hl.config({
         preserve_split = true,
     },
 
+    binds = {
+        hide_special_on_workspace_change = true,
+    },
+
     misc = {
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
@@ -173,15 +178,15 @@ hl.curve("cyberSnap",    { type = "bezier", points = { { 0.16, 1.0 }, { 0.3, 1.0
 hl.curve("pkExpoOut",    { type = "bezier", points = { { 0.16, 1.0 }, { 0.3, 1.0 } } })
 hl.curve("pkSoftSpring", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
 hl.curve("pkExit",       { type = "bezier", points = { { 0.4, 0.0 },  { 0.2, 1.0 } } })
-hl.animation({ leaf = "windowsIn",   enabled = true, speed = 3.2, bezier = "pkExpoOut",    style = "popin 92%" })
-hl.animation({ leaf = "windowsOut",  enabled = true, speed = 2.6, bezier = "pkExit",       style = "popin 92%" })
-hl.animation({ leaf = "windowsMove", enabled = true, speed = 3.2, bezier = "pkSoftSpring" })
-hl.animation({ leaf = "fadeIn",      enabled = true, speed = 2.8, bezier = "pkExpoOut" })
-hl.animation({ leaf = "fadeOut",     enabled = true, speed = 2.6, bezier = "pkExit" })
-hl.animation({ leaf = "layersIn",    enabled = true, speed = 2.6, bezier = "pkExpoOut",    style = "fade" })
-hl.animation({ leaf = "layersOut",   enabled = true, speed = 2.2, bezier = "pkExit",       style = "fade" })
-hl.animation({ leaf = "workspaces",  enabled = true, speed = 3.4, bezier = "pkSoftSpring", style = "slidefade 16%" })
-hl.animation({ leaf = "border",      enabled = true, speed = 4.0, bezier = "pkSoftSpring" })
+hl.animation({ leaf = "windowsIn",   enabled = true, speed = 2.2, bezier = "pkExpoOut",    style = "popin 94%" })
+hl.animation({ leaf = "windowsOut",  enabled = true, speed = 1.8, bezier = "pkExit",       style = "popin 94%" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 2.4, bezier = "pkSoftSpring" })
+hl.animation({ leaf = "fadeIn",      enabled = true, speed = 2.0, bezier = "pkExpoOut" })
+hl.animation({ leaf = "fadeOut",     enabled = true, speed = 1.8, bezier = "pkExit" })
+hl.animation({ leaf = "layersIn",    enabled = true, speed = 2.0, bezier = "pkExpoOut",    style = "fade" })
+hl.animation({ leaf = "layersOut",   enabled = true, speed = 1.6, bezier = "pkExit",       style = "fade" })
+hl.animation({ leaf = "workspaces",  enabled = true, speed = 1.9, bezier = "pkExpoOut",    style = "slide" })
+hl.animation({ leaf = "border",      enabled = true, speed = 3.2, bezier = "pkSoftSpring" })
 
 -- ─── Règles de fenêtres & couches (centrage automatique sur l'écran) ───
 hl.window_rule({
@@ -243,7 +248,7 @@ hl.window_rule({
 hl.window_rule({
     name  = "pk-notify-center",
     match = { title = "^(PROJECT_K // NOTIFY CENTER)$" },
-    float = true, pin = true, border_size = 1,
+    float = true, border_size = 1,
 })
 hl.window_rule({
     name  = "pk-switch",
@@ -319,15 +324,48 @@ hl.layer_rule({
     no_anim = true,
 })
 
--- Garantir que chaque nouvelle fenêtre standard s'ouvre en mode flottant déplaçable
+local function pk_is_overlay_title(t)
+    return t == "PROJECT_K // BAR"
+        or t == "PROJECT_K // WALLPAPER"
+        or t == "PROJECT_K // LOCK"
+        or t == "PROJECT_K // NOTIFY"
+        or t == "PROJECT_K // AVATAR"
+        or t == "PROJECT_K // SWITCH"
+end
+
+-- Garantir que chaque nouvelle fenêtre standard s'ouvre en mode flottant déplaçable et non épinglée
 hl.on("window.open", function(win)
     if not win then return end
     local t = win.title or ""
-    if t == "PROJECT_K // BAR" or t == "PROJECT_K // WALLPAPER" or t == "PROJECT_K // LOCK" or t == "PROJECT_K // NOTIFY" or t == "PROJECT_K // AVATAR" then
+    if pk_is_overlay_title(t) then
         return
     end
     if not win.floating then
         hl.dispatch(hl.dsp.window.float({ action = "set" }))
+    end
+    if win.pinned and win.address and win.address ~= "" then
+        hl.dispatch(hl.dsp.window.pin({ window = "address:" .. win.address }))
+    end
+end)
+
+-- Empêcher toute fenêtre normale (non-overlay) de rester épinglée accidentellement
+hl.on("window.pin", function(win)
+    if not win or not win.pinned then return end
+    if pk_is_overlay_title(win.title or "") then return end
+    if win.address and win.address ~= "" then
+        hl.dispatch(hl.dsp.window.pin({ window = "address:" .. win.address }))
+    end
+end)
+
+-- Réduction native universelle (bouton − GTK/Zen/Kitty/Electron via xdg_toplevel::set_minimized)
+hl.on("window.minimize", function(win)
+    if not win then return end
+    if pk_is_overlay_title(win.title or "") then return end
+    local addr = win.address or ""
+    if addr ~= "" then
+        hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize --address " .. addr)
+    else
+        hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize")
     end
 end)
 
