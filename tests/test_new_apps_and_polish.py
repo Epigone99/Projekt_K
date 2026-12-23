@@ -3350,6 +3350,16 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertEqual(rc, 0)
         cards = sorted((ff_dir / "tarot").glob("*.png"))
         self.assertGreaterEqual(len(cards), 4)
+        from PIL import Image as _PILImage
+
+        for cp in cards:
+            with _PILImage.open(cp) as cim:
+                self.assertEqual(cim.mode, "RGBA", f"{cp.name} doit être en RGBA transparent")
+                self.assertEqual(cim.getpixel((0, 0))[3], 0, f"{cp.name} coin haut-gauche non transparent")
+                self.assertEqual(cim.getpixel((cim.width - 1, 0))[3], 0, f"{cp.name} coin haut-droit non transparent")
+                self.assertEqual(cim.getpixel((0, cim.height - 1))[3], 0, f"{cp.name} coin bas-gauche non transparent")
+                self.assertEqual(cim.getpixel((cim.width - 1, cim.height - 1))[3], 0, f"{cp.name} coin bas-droit non transparent")
+                self.assertEqual(cim.getpixel((cim.width // 2, cim.height // 2))[3], 255, f"{cp.name} centre doit rester opaque")
 
 
 if __name__ == "__main__":
