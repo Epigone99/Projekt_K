@@ -735,6 +735,8 @@ class ClockWindow(BaseMinimalViewerWindow):
         right.get_style_context().add_class("pk-settings-section")
         day_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.lbl_day_title = Gtk.Label(label="MÉMOS DU JOUR", xalign=0)
+        self.lbl_day_title.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_day_title.set_max_width_chars(18)
         self.lbl_day_title.get_style_context().add_class("pk-section-title")
         day_hdr.pack_start(self.lbl_day_title, True, True, 0)
 
@@ -785,6 +787,8 @@ class ClockWindow(BaseMinimalViewerWindow):
         evs = self.store.get_day(dkey)
         if not evs:
             lbl = Gtk.Label(label="Aucun événement. Clique sur « + Créer ».", xalign=0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_max_width_chars(24)
             lbl.get_style_context().add_class("pk-muted")
             self.events_box.pack_start(lbl, False, False, 6)
         else:

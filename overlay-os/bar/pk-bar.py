@@ -279,150 +279,144 @@ class BarVectorIcon(Gtk.DrawingArea):
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
 
         if self.kind == "menu":
-            if hovered:
-                cr.set_source_rgba(ar, ag, ab, 0.98)
-            else:
-                cr.set_source_rgba(fr, fg, fb, 0.92)
-            cr.set_line_width(1.85)
-            for dy in (-4.6, 0.0, 4.6):
-                cr.move_to(cx - 6.5, cy + dy)
-                cr.line_to(cx + 6.5, cy + dy)
+            cr.set_source_rgba(*( (ar, ag, ab, 0.96) if hovered else (fr, fg, fb, 0.82) ))
+            cr.set_line_width(1.08)
+            cr.set_line_cap(cairo.LINE_CAP_BUTT)
+            for dy in (-3.3, 0.0, 3.3):
+                cr.move_to(cx - 5.0, round(cy + dy) + 0.5)
+                cr.line_to(cx + 5.0, round(cy + dy) + 0.5)
             cr.stroke()
             return False
 
         if self.kind == "power":
-            if hovered:
-                cr.set_source_rgba(0.94, 0.27, 0.27, 0.98)
-            else:
-                cr.set_source_rgba(fr, fg, fb, 0.92)
-            cr.set_line_width(1.7)
+            cr.set_source_rgba(*( (0.94, 0.27, 0.27, 0.96) if hovered else (fr, fg, fb, 0.82) ))
+            cr.set_line_width(1.1)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
             cr.new_sub_path()
-            cr.arc(cx, cy + 0.6, 5.4, -0.26 * math.pi, 1.26 * math.pi)
+            cr.arc(cx, cy + 0.5, 4.3, -0.28 * math.pi, 1.28 * math.pi)
             cr.stroke()
-            cr.move_to(cx, cy - 6.2)
-            cr.line_to(cx, cy - 0.4)
+            cr.move_to(cx, cy - 5.1)
+            cr.line_to(cx, cy - 0.6)
             cr.stroke()
             return False
 
         if self.kind == "notif":
             return self._draw_notif_icon(cr, cx, cy, ar, ag, ab, fr, fg, fb, hovered=hovered)
         if self.kind == "ram":
-            bw, bh = 15.0, 9.4
-            bx, by = cx - bw * 0.5, cy - bh * 0.5
-            cr.set_source_rgba(fr, fg, fb, 0.60)
-            cr.set_line_width(1.25)
+            bw, bh = 11.0, 6.4
+            bx, by = round(cx - bw * 0.5) + 0.5, round(cy - bh * 0.5) + 0.5
+            cr.set_source_rgba(fr, fg, fb, 0.44)
+            cr.set_line_width(0.95)
             for i in range(3):
-                px = bx + 3.2 + i * 4.3
-                cr.move_to(px, by - 2.6)
+                px = round(bx + 2.2 + i * 3.1) + 0.5
+                cr.move_to(px, by - 1.8)
                 cr.line_to(px, by)
                 cr.move_to(px, by + bh)
-                cr.line_to(px, by + bh + 2.6)
+                cr.line_to(px, by + bh + 1.8)
             cr.stroke()
-            cr.set_source_rgba(fr, fg, fb, 0.90)
-            cr.set_line_width(1.45)
+            cr.set_source_rgba(fr, fg, fb, 0.80)
+            cr.set_line_width(1.0)
             cr.rectangle(bx, by, bw, bh)
             cr.stroke()
-            fill_w = max(1.2, (bw - 3.6) * (self._value / 100.0))
-            cr.set_source_rgba(ar, ag, ab, 0.94)
-            cr.rectangle(bx + 1.8, by + 1.8, fill_w, bh - 3.6)
+            fill_w = max(1.0, (bw - 3.0) * (self._value / 100.0))
+            cr.set_source_rgba(ar, ag, ab, 0.88)
+            cr.rectangle(bx + 1.5, by + 1.5, fill_w, bh - 3.0)
             cr.fill()
             return False
 
         if self.kind == "net":
             if self._mode == "off":
-                cr.set_source_rgba(fr, fg, fb, 0.42)
-                cr.set_line_width(1.6)
-                cr.move_to(cx - 5.8, cy - 4.8)
-                cr.line_to(cx + 5.8, cy + 4.8)
-                cr.move_to(cx + 5.8, cy - 4.8)
-                cr.line_to(cx - 5.8, cy + 4.8)
+                cr.set_source_rgba(fr, fg, fb, 0.36)
+                cr.set_line_width(1.05)
+                cr.move_to(cx - 4.2, cy - 3.5)
+                cr.line_to(cx + 4.2, cy + 3.5)
+                cr.move_to(cx + 4.2, cy - 3.5)
+                cr.line_to(cx - 4.2, cy + 3.5)
                 cr.stroke()
                 return False
             if self._mode == "wifi":
-                cr.set_source_rgba(ar, ag, ab, 0.96)
-                cr.set_line_width(1.6)
-                wy = cy + 5.4
-                for rad in (4.2, 7.6, 11.0):
+                cr.set_source_rgba(*( (ar, ag, ab, 0.94) if hovered else (fr, fg, fb, 0.84) ))
+                cr.set_line_width(1.08)
+                wy = cy + 4.0
+                for rad in (3.0, 5.6, 8.2):
                     cr.new_sub_path()
                     cr.arc(cx, wy, rad, -math.pi * 0.78, -math.pi * 0.22)
                 cr.stroke()
-                cr.arc(cx, wy - 0.8, 1.6, 0.0, math.tau)
+                cr.arc(cx, wy - 0.5, 1.05, 0.0, math.tau)
                 cr.fill()
                 return False
-            cr.set_source_rgba(ar, ag, ab, 0.96)
-            cr.set_line_width(1.5)
-            cr.rectangle(cx - 6.3, cy - 5.2, 12.6, 8.2)
+            cr.set_source_rgba(*( (ar, ag, ab, 0.94) if hovered else (fr, fg, fb, 0.84) ))
+            cr.set_line_width(1.0)
+            cr.rectangle(round(cx - 4.5) + 0.5, round(cy - 4.0) + 0.5, 9.0, 5.8)
             cr.stroke()
-            cr.move_to(cx - 3.2, cy - 2.4)
-            cr.line_to(cx - 3.2, cy - 0.2)
-            cr.move_to(cx, cy - 2.4)
-            cr.line_to(cx, cy - 0.2)
-            cr.move_to(cx + 3.2, cy - 2.4)
-            cr.line_to(cx + 3.2, cy - 0.2)
-            cr.move_to(cx, cy + 3.0)
-            cr.line_to(cx, cy + 6.2)
-            cr.move_to(cx - 5.0, cy + 6.2)
-            cr.line_to(cx + 5.0, cy + 6.2)
+            for dx in (-2.0, 0.0, 2.0):
+                px = round(cx + dx) + 0.5
+                cr.move_to(px, cy - 2.2)
+                cr.line_to(px, cy - 0.4)
+            cr.move_to(cx, cy + 1.8)
+            cr.line_to(cx, cy + 4.5)
+            cr.move_to(cx - 3.8, round(cy + 4.5) + 0.5)
+            cr.line_to(cx + 3.8, round(cy + 4.5) + 0.5)
             cr.stroke()
             return False
 
         if self.kind == "vol":
-            col = (0.94, 0.28, 0.28, 0.92) if self._muted else (fr, fg, fb, 0.94)
+            col = (0.94, 0.28, 0.28, 0.88) if self._muted else (fr, fg, fb, 0.86)
             cr.set_source_rgba(*col)
+            cr.set_line_width(1.05)
             cr.new_path()
-            cr.move_to(cx - 7.8, cy - 2.8)
-            cr.line_to(cx - 4.6, cy - 2.8)
-            cr.line_to(cx - 1.0, cy - 6.0)
-            cr.line_to(cx - 1.0, cy + 6.0)
-            cr.line_to(cx - 4.6, cy + 2.8)
-            cr.line_to(cx - 7.8, cy + 2.8)
+            cr.move_to(cx - 5.2, cy - 1.9)
+            cr.line_to(cx - 3.1, cy - 1.9)
+            cr.line_to(cx - 0.6, cy - 4.2)
+            cr.line_to(cx - 0.6, cy + 4.2)
+            cr.line_to(cx - 3.1, cy + 1.9)
+            cr.line_to(cx - 5.2, cy + 1.9)
             cr.close_path()
-            cr.fill()
+            cr.stroke()
             if self._muted:
-                cr.set_line_width(1.6)
-                cr.move_to(cx + 2.0, cy - 3.2)
-                cr.line_to(cx + 7.4, cy + 3.2)
-                cr.move_to(cx + 7.4, cy - 3.2)
-                cr.line_to(cx + 2.0, cy + 3.2)
+                cr.move_to(cx + 1.5, cy - 2.0)
+                cr.line_to(cx + 5.1, cy + 2.0)
+                cr.move_to(cx + 5.1, cy - 2.0)
+                cr.line_to(cx + 1.5, cy + 2.0)
                 cr.stroke()
             else:
-                cr.set_source_rgba(ar, ag, ab, 0.96)
-                cr.set_line_width(1.5)
+                cr.set_source_rgba(ar, ag, ab, 0.86)
+                cr.set_line_width(1.0)
                 if self._value > 0:
                     cr.new_sub_path()
-                    cr.arc(cx - 0.6, cy, 4.2, -0.78, 0.78)
+                    cr.arc(cx - 0.4, cy, 2.8, -0.72, 0.72)
                 if self._value >= 45:
                     cr.new_sub_path()
-                    cr.arc(cx - 0.6, cy, 7.2, -0.72, 0.72)
+                    cr.arc(cx - 0.4, cy, 5.0, -0.68, 0.68)
                 cr.stroke()
             return False
 
-        bw, bh = 17.0, 10.6
-        bx, by = cx - bw * 0.5 - 1.1, cy - bh * 0.5
-        cr.set_source_rgba(fr, fg, fb, 0.90)
-        cr.set_line_width(1.45)
+        bw, bh = 13.0, 7.0
+        bx, by = round(cx - bw * 0.5 - 0.8) + 0.5, round(cy - bh * 0.5) + 0.5
+        cr.set_source_rgba(fr, fg, fb, 0.82)
+        cr.set_line_width(1.0)
         cr.rectangle(bx, by, bw, bh)
         cr.stroke()
-        cr.rectangle(bx + bw + 0.9, cy - 2.5, 2.2, 5.0)
+        cr.rectangle(bx + bw + 0.8, cy - 1.6, 1.3, 3.2)
         cr.fill()
         pct = self._value / 100.0
         if not self._charging and self._value <= 20:
-            cr.set_source_rgba(0.94, 0.27, 0.27, 0.95)
+            cr.set_source_rgba(0.94, 0.27, 0.27, 0.92)
         else:
-            cr.set_source_rgba(ar, ag, ab, 0.92 if self._charging else 0.82)
-        fw = max(1.6, (bw - 3.6) * pct)
-        cr.rectangle(bx + 1.8, by + 1.8, fw, bh - 3.6)
+            cr.set_source_rgba(ar, ag, ab, 0.86 if self._charging else 0.72)
+        fw = max(1.2, (bw - 3.0) * pct)
+        cr.rectangle(bx + 1.5, by + 1.5, fw, bh - 3.0)
         cr.fill()
         if self._charging:
-            cr.set_source_rgba(0.06, 0.07, 0.09, 0.94)
+            cr.set_source_rgba(0.06, 0.07, 0.09, 0.92)
             cr.new_path()
             ex = bx + bw * 0.5
-            cr.move_to(ex + 1.3, by + 1.2)
-            cr.line_to(ex - 2.0, cy + 0.3)
-            cr.line_to(ex + 0.1, cy + 0.3)
-            cr.line_to(ex - 1.3, by + bh - 1.2)
-            cr.line_to(ex + 2.2, cy - 0.3)
-            cr.line_to(ex - 0.1, cy - 0.3)
+            cr.move_to(ex + 0.9, by + 0.8)
+            cr.line_to(ex - 1.4, cy + 0.2)
+            cr.line_to(ex + 0.1, cy + 0.2)
+            cr.line_to(ex - 0.9, by + bh - 0.8)
+            cr.line_to(ex + 1.5, cy - 0.2)
+            cr.line_to(ex - 0.1, cy - 0.2)
             cr.close_path()
             cr.fill()
         return False
@@ -441,27 +435,27 @@ class BarVectorIcon(Gtk.DrawingArea):
         hovered: bool = False,
     ) -> bool:
         if self._muted:
-            cr.set_source_rgba(fr, fg, fb, 0.52)
+            cr.set_source_rgba(fr, fg, fb, 0.42)
         elif self._value > 0 or hovered:
-            cr.set_source_rgba(ar, ag, ab, 0.98)
+            cr.set_source_rgba(ar, ag, ab, 0.95)
         else:
-            cr.set_source_rgba(fr, fg, fb, 0.90)
-        cr.set_line_width(1.55)
-        cr.arc(cx, cy - 1.4, 4.4, math.pi, 0.0)
-        cr.line_to(cx + 5.8, cy + 3.6)
-        cr.line_to(cx - 5.8, cy + 3.6)
+            cr.set_source_rgba(fr, fg, fb, 0.82)
+        cr.set_line_width(1.05)
+        cr.arc(cx, cy - 1.1, 3.2, math.pi, 0.0)
+        cr.line_to(cx + 4.3, cy + 2.5)
+        cr.line_to(cx - 4.3, cy + 2.5)
         cr.close_path()
         cr.stroke()
-        cr.arc(cx, cy + 5.1, 1.4, 0.0, math.pi)
+        cr.arc(cx, cy + 3.6, 1.0, 0.0, math.pi)
         cr.stroke()
         if self._muted:
-            cr.set_source_rgba(fr, fg, fb, 0.72)
-            cr.move_to(cx - 6.0, cy - 5.4)
-            cr.line_to(cx + 6.0, cy + 5.8)
+            cr.set_source_rgba(fr, fg, fb, 0.62)
+            cr.move_to(cx - 4.4, cy - 4.0)
+            cr.line_to(cx + 4.4, cy + 4.2)
             cr.stroke()
         elif self._value > 0:
             cr.set_source_rgba(ar, ag, ab, 1.0)
-            cr.arc(cx + 5.0, cy - 4.5, 2.4, 0.0, math.tau)
+            cr.arc(cx + 3.8, cy - 3.4, 1.65, 0.0, math.tau)
             cr.fill()
         return False
 
@@ -1253,8 +1247,8 @@ class RetractableTopBar(Gtk.Window):
             background-color: rgba({pr}, {pg}, {pb}, 0.72);
             border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
             border-radius: {rad}px;
-            padding: 2px 8px;
-            min-height: 20px;
+            padding: 2px 7px;
+            min-height: 24px;
         }}
         button.pk-bar-pill-btn {{
             background-image: none;
@@ -1274,8 +1268,8 @@ class RetractableTopBar(Gtk.Window):
             color: {fg};
             border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
             border-radius: {rad}px;
-            padding: 2px 5px;
-            min-width: 28px;
+            padding: 2px 4px;
+            min-width: 26px;
             min-height: 24px;
             box-shadow: none;
         }}
@@ -1331,9 +1325,9 @@ class RetractableTopBar(Gtk.Window):
             color: {fg};
             border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
             border-radius: {rad}px;
-            padding: 2px 5px;
+            padding: 2px 4px;
             min-height: 24px;
-            min-width: 28px;
+            min-width: 26px;
             box-shadow: none;
         }}
         button.pk-bar-pwr-btn:hover {{
@@ -1470,18 +1464,19 @@ class RetractableTopBar(Gtk.Window):
         self.bat_box.pack_start(self.lbl_bat, False, False, 0)
         right_box.pack_start(self.bat_box, False, False, 0)
 
-        notif_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._notif_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self._notif_inner.set_halign(Gtk.Align.CENTER)
         self.ico_notif = BarVectorIcon("notif", _ac_init, _fg_init)
         self.lbl_notif = Gtk.Label(label="", xalign=0.5)
         self.lbl_notif.set_no_show_all(True)
         self.lbl_notif.hide()
-        notif_inner.pack_start(self.ico_notif, False, False, 0)
-        notif_inner.pack_start(self.lbl_notif, False, False, 0)
+        self._notif_inner.pack_start(self.ico_notif, False, False, 0)
+        self._notif_inner.pack_start(self.lbl_notif, False, False, 0)
         self.btn_notif = Gtk.Button()
         self.btn_notif.get_style_context().add_class("pk-bar-icon-btn")
         self.btn_notif.set_valign(Gtk.Align.CENTER)
         self.btn_notif.set_tooltip_text("Clic gauche : Centre de notifications (Super+Shift+N) | Clic droit : Ne pas déranger")
-        self.btn_notif.add(notif_inner)
+        self.btn_notif.add(self._notif_inner)
         self.btn_notif.connect("clicked", lambda *_: subprocess.Popen([pkctl_bin, "notify", "--center"]))
         self.btn_notif.connect(
             "button-press-event",
@@ -1831,6 +1826,7 @@ class RetractableTopBar(Gtk.Window):
             if nst is not None and nst.get("dnd"):
                 self.ico_notif.set_state(value=0, muted=True)
                 self.lbl_notif.hide()
+                self._notif_inner.set_spacing(0)
                 self.btn_notif.set_tooltip_text("Ne pas déranger ACTIF — Clic : Centre | Clic droit : Désactiver")
                 nctx.add_class("pk-bar-notif-dnd")
                 nctx.remove_class("pk-bar-notif-unread")
@@ -1839,12 +1835,14 @@ class RetractableTopBar(Gtk.Window):
                 self.ico_notif.set_state(value=cnt_u, muted=False)
                 self.lbl_notif.set_text(str(cnt_u))
                 self.lbl_notif.show()
+                self._notif_inner.set_spacing(4)
                 self.btn_notif.set_tooltip_text(f"{cnt_u} notification(s) non lue(s) — Clic : Centre | Clic droit : NPD")
                 nctx.add_class("pk-bar-notif-unread")
                 nctx.remove_class("pk-bar-notif-dnd")
             else:
                 self.ico_notif.set_state(value=0, muted=False)
                 self.lbl_notif.hide()
+                self._notif_inner.set_spacing(0)
                 self.btn_notif.set_tooltip_text("Clic gauche : Centre de notifications (Super+Shift+N) | Clic droit : Ne pas déranger")
                 nctx.remove_class("pk-bar-notif-unread")
                 nctx.remove_class("pk-bar-notif-dnd")

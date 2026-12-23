@@ -516,7 +516,6 @@ class TacticalCalendar(Gtk.Box):
         self._day_cbs: List[Callable[[], None]] = [on_day_selected] if on_day_selected else []
         self._month_cbs: List[Callable[[], None]] = [on_month_changed] if on_month_changed else []
         self._day_btns: Dict[int, Gtk.Button] = {}
-        self._day_dot_lbls: Dict[int, Gtk.Label] = {}
 
         # En-tête mois / année avec navigation nette
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -538,7 +537,7 @@ class TacticalCalendar(Gtk.Box):
         # Jours de la semaine espacés
         wk_row = Gtk.Grid()
         wk_row.set_column_homogeneous(True)
-        wk_row.set_column_spacing(4)
+        wk_row.set_column_spacing(6)
         for ci, wn in enumerate(_FR_WEEKDAYS):
             lbl = Gtk.Label(label=wn, xalign=0.5)
             lbl.get_style_context().add_class("pk-muted")
@@ -549,7 +548,7 @@ class TacticalCalendar(Gtk.Box):
         self.grid = Gtk.Grid()
         self.grid.set_column_homogeneous(True)
         self.grid.set_row_homogeneous(True)
-        self.grid.set_column_spacing(4)
+        self.grid.set_column_spacing(6)
         self.grid.set_row_spacing(6)
         self.pack_start(self.grid, True, True, 0)
         self._rebuild_grid()
@@ -605,52 +604,39 @@ class TacticalCalendar(Gtk.Box):
 
     def _update_btn_labels(self) -> None:
         today = date.today()
-        for d, lbl_dot in self._day_dot_lbls.items():
+        for d, btn in self._day_btns.items():
+            mark = " ·" if d in self._marks else ""
             is_today = (self._year == today.year and self._month == today.month and d == today.day)
-            if d in self._marks:
-                lbl_dot.set_text("●")
-                lbl_dot.set_opacity(1.0)
-            elif is_today:
-                lbl_dot.set_text("─")
-                lbl_dot.set_opacity(0.85)
-            else:
-                lbl_dot.set_text(" ")
-                lbl_dot.set_opacity(0.0)
+            prefix = "◈" if is_today and d == self._day else ""
+            btn.set_label(f"{prefix}{d:02d}{mark}")
 
     def _rebuild_grid(self) -> None:
-        self.lbl_month.set_text(f"{_FR_MONTHS_FULL[self._month - 1].capitalize()} {self._year}")
+        self.lbl_month.set_text(f"// {_FR_MONTHS_FULL[self._month - 1]}  {self._year}")
         for ch in self.grid.get_children():
             self.grid.remove(ch)
         self._day_btns.clear()
-        self._day_dot_lbls.clear()
 
         cal = calendar.Calendar(firstweekday=0)
         today = date.today()
         for ri, week in enumerate(cal.monthdayscalendar(self._year, self._month)):
             for ci, day_num in enumerate(week):
                 if day_num == 0:
-                    sp = Gtk.Label(label="")
+                    sp = Gtk.Label(label="·")
+                    sp.get_style_context().add_class("pk-muted")
+                    sp.set_opacity(0.25)
                     self.grid.attach(sp, ci, ri, 1, 1)
                     continue
                 is_sel = day_num == self._day
                 is_today = (self._year == today.year and self._month == today.month and day_num == today.day)
-                cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-                cell.set_halign(Gtk.Align.CENTER)
-                cell.set_valign(Gtk.Align.CENTER)
-                lbl_num = Gtk.Label(label=f"{day_num}")
-                lbl_dot = Gtk.Label(label="●" if day_num in self._marks else ("─" if is_today else " "))
-                lbl_dot.set_opacity(1.0 if day_num in self._marks else (0.85 if is_today else 0.0))
-                cell.pack_start(lbl_num, False, False, 0)
-                cell.pack_start(lbl_dot, False, False, 0)
-                b = Gtk.Button()
-                b.add(cell)
-                b.set_size_request(40, 38)
-                b.set_can_focus(False)
+                mark = " ·" if day_num in self._marks else ""
+                b = Gtk.Button(label=f"{'◈' if is_today and is_sel else ''}{day_num:02d}{mark}")
+                b.set_size_request(46, 38)
                 ctx = b.get_style_context()
-                ctx.add_class("pk-tag-active" if is_sel else ("pk-ghost-active" if is_today else "pk-tag"))
+                ctx.add_class("pk-tag-active" if (is_sel or is_today) else "pk-tag")
+                if is_today and not is_sel:
+                    b.set_opacity(0.95)
                 b.connect("clicked", lambda *_a, dn=day_num: self.select_day(dn))
                 self._day_btns[day_num] = b
-                self._day_dot_lbls[day_num] = lbl_dot
                 self.grid.attach(b, ci, ri, 1, 1)
         self.grid.show_all()
 
