@@ -3334,9 +3334,9 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             ico = n_mod._NotifyIcon(kind, (244, 244, 245), size=16)
             ico._on_draw(ico, ctx)
 
-        # 6. Hyprlock cyberpunk minimaliste sans options obsolètes
+        # 6. Hyprlock éditorial cyberpunk-minimaliste sur fond d'écran actif sans options obsolètes
         hl_txt = (REPO_ROOT / "overlay-os" / "lock" / "hyprlock.conf").read_text(encoding="utf-8")
-        for token in ("shape {", "path = screenshot", "blur_passes", "SYS // PROJECT_K", "ACCESS KEY"):
+        for token in ("lock_bg", "01 // PROJECT_K", "PASSPHRASE", "JetBrains Mono ExtraBold", "shape {"):
             self.assertIn(token, hl_txt)
         for obsolete in ("disable_loading_bar", "grace", "no_fade_in"):
             self.assertNotIn(obsolete, hl_txt)

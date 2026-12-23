@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 from pathlib import Path
 import pty
@@ -36,6 +37,42 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+try:
+    from gi.repository import GdkPixbuf  # noqa: E402
+except ImportError:
+    GdkPixbuf = None  # type: ignore
+
+
+def _resolve_lock_bg_path() -> Optional[Path]:
+    home = Path.home()
+    cache = home / ".cache" / "project_k"
+    for cand in (cache / "lock_bg",):
+        if cand.is_file():
+            return cand
+    last_ws = cache / "last_ws_wall"
+    if last_ws.is_file():
+        try:
+            raw = last_ws.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            if raw:
+                p = Path(os.path.expanduser(raw))
+                if p.is_file():
+                    return p
+        except (OSError, IndexError):
+            pass
+    cfg = home / ".config" / "project_k" / "wallpaper.json"
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            raw = str(data.get("path") or "").strip()
+            if raw:
+                p = Path(os.path.expanduser(raw))
+                if p.is_file():
+                    return p
+        except Exception:
+            pass
+    fallback = cache / "wallpaper.png"
+    return fallback if fallback.is_file() else None
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if not (PROJECT_ROOT / "app").is_dir():
@@ -197,6 +234,16 @@ class LockScreenWindow(Gtk.Window):
         self._unlocked = False
         self._guard_engaged = False
         self._grabbed_seat: Any = None
+        self._bg_pixbuf: Any = None
+        self._bg_surf: Any = None
+        self._bg_size: tuple[int, int] = (0, 0)
+        if os.environ.get("PROJECT_K_DRY_RUN") != "1" and GdkPixbuf is not None:
+            bgp = _resolve_lock_bg_path()
+            if bgp is not None:
+                try:
+                    self._bg_pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(bgp))
+                except Exception:
+                    self._bg_pixbuf = None
 
         self.set_decorated(False)
         self.set_keep_above(True)
@@ -237,34 +284,45 @@ class LockScreenWindow(Gtk.Window):
         t = self.te.get_active_theme()
         c = t["colors"]
         ar, ag, ab = _hex_to_rgb(c.get("accent", "#ffffff"))
-        pr, pg, pb = c.get("panel_rgb", (14, 15, 20))
-        rr = 10 if str(self.te.get_window_rounding_mode()).lower() == "rounded" else 2
+        r, g, b = c["bg_rgb"]
         prov = Gtk.CssProvider()
         prov.load_from_data(
             f"""
             window, box {{
                 font-family: "JetBrains Mono", "Monospace", monospace;
             }}
-            .pk-lock-card {{
-                background-color: rgba({pr}, {pg}, {pb}, 0.78);
-                border: 1px solid rgba({ar}, {ag}, {ab}, 0.36);
-                border-radius: {rr}px;
-                padding: 32px 44px;
-            }}
-            .pk-lock-time {{
-                font-size: 68px;
-                font-weight: bold;
+            .pk-lock-hh {{
+                font-size: 122px;
+                font-weight: 800;
                 color: {c.get("fg", "#f4f4f5")};
-                letter-spacing: 3px;
+                letter-spacing: -2px;
+            }}
+            .pk-lock-mm {{
+                font-size: 122px;
+                font-weight: 100;
+                color: rgba({ar}, {ag}, {ab}, 0.86);
+                letter-spacing: -2px;
+            }}
+            .pk-lock-accent-bar {{
+                background-color: {c.get("accent", "#ffffff")};
+                min-width: 2px;
+                border-radius: 1px;
             }}
             .pk-lock-badge {{
-                font-size: 10px;
-                font-weight: bold;
+                font-size: 9.5px;
+                font-weight: 500;
                 color: {c.get("accent", "#ffffff")};
                 letter-spacing: 1.8px;
             }}
+            .pk-lock-date {{
+                font-size: 11px;
+                font-weight: 300;
+                color: {c.get("fg", "#f4f4f5")};
+                letter-spacing: 1.6px;
+            }}
             .pk-lock-sub {{
-                font-size: 10.5px;
+                font-size: 9px;
+                font-weight: 500;
                 color: {c.get("fg_muted", c.get("muted", "#a1a1aa"))};
                 letter-spacing: 1.4px;
             }}
@@ -273,35 +331,21 @@ class LockScreenWindow(Gtk.Window):
                 min-height: 1px;
             }}
             .pk-lock-err {{
-                font-size: 11px;
+                font-size: 10px;
                 font-weight: bold;
                 color: {c.get("danger", "#ef4444")};
                 letter-spacing: 1.1px;
             }}
             entry.pk-lock-entry {{
                 background-image: none;
-                background-color: rgba(8, 9, 12, 0.88);
+                background-color: rgba({r}, {g}, {b}, 0.46);
                 color: {c.get("fg", "#f4f4f5")};
                 border: 1px solid rgba({ar}, {ag}, {ab}, 0.44);
-                border-radius: {rr}px;
-                padding: 10px 14px;
-                font-size: 12.5px;
+                border-radius: 2px;
+                padding: 9px 12px;
+                font-size: 11.5px;
+                letter-spacing: 1.2px;
                 box-shadow: none;
-            }}
-            button.pk-lock-btn {{
-                background-image: none;
-                background-color: rgba({ar}, {ag}, {ab}, 0.10);
-                color: {c.get("accent", "#ffffff")};
-                border: 1px solid rgba({ar}, {ag}, {ab}, 0.42);
-                border-radius: {rr}px;
-                padding: 8px 18px;
-                font-size: 11px;
-                font-weight: bold;
-                letter-spacing: 1.4px;
-                box-shadow: none;
-            }}
-            button.pk-lock-btn:hover {{
-                background-color: rgba({ar}, {ag}, {ab}, 0.20);
             }}
             """.encode("utf-8")
         )
@@ -311,98 +355,130 @@ class LockScreenWindow(Gtk.Window):
 
     def _build_ui(self) -> None:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        outer.set_margin_start(28)
-        outer.set_margin_end(28)
-        outer.set_margin_top(22)
-        outer.set_margin_bottom(22)
+        outer.set_margin_start(68)
+        outer.set_margin_end(68)
+        outer.set_margin_top(34)
+        outer.set_margin_bottom(34)
         self.add(outer)
 
-        # Barre télémétrie supérieure
+        # Télémétrie supérieure discrète
         hud_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lbl_sys = Gtk.Label(label="SYS // PROJECT_K", xalign=0)
+        lbl_sys = Gtk.Label(label="01 // PROJECT_K", xalign=0)
         lbl_sys.get_style_context().add_class("pk-lock-sub")
-        lbl_sec = Gtk.Label(label="SEC-LOCK // ACTIVE", xalign=1)
+        lbl_sec = Gtk.Label(label="◈  LOCKED", xalign=1)
         lbl_sec.get_style_context().add_class("pk-lock-badge")
         hud_top.pack_start(lbl_sys, True, True, 0)
         hud_top.pack_end(lbl_sec, False, False, 0)
         outer.pack_start(hud_top, False, False, 0)
 
-        # Monolithe central verre obsidienne
-        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        center.set_valign(Gtk.Align.CENTER)
-        center.set_halign(Gtk.Align.CENTER)
-        center.set_size_request(440, -1)
-        center.get_style_context().add_class("pk-lock-card")
-        outer.pack_start(center, True, True, 0)
+        # Colonne éditoriale asymétrique alignée à gauche (laisse les 65 % droits au fond d'écran)
+        left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        left_col.set_valign(Gtk.Align.CENTER)
+        left_col.set_halign(Gtk.Align.START)
+        left_col.set_margin_start(20)
+        outer.pack_start(left_col, True, True, 0)
 
-        lbl_user = Gtk.Label(label=f"AUTH REQUIRED // {self.user.upper()}")
-        lbl_user.get_style_context().add_class("pk-lock-badge")
-        center.pack_start(lbl_user, False, False, 0)
+        time_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
+        time_row.set_halign(Gtk.Align.START)
+        accent_bar = Gtk.Box()
+        accent_bar.set_size_request(2, 244)
+        accent_bar.set_valign(Gtk.Align.CENTER)
+        accent_bar.get_style_context().add_class("pk-lock-accent-bar")
+        time_row.pack_start(accent_bar, False, False, 0)
 
-        sep1 = Gtk.Box()
-        sep1.get_style_context().add_class("pk-lock-sep")
-        center.pack_start(sep1, False, False, 2)
+        digits = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.lbl_time = Gtk.Label(label=time.strftime("%H"), xalign=0)
+        self.lbl_time.get_style_context().add_class("pk-lock-hh")
+        self.lbl_min = Gtk.Label(label=time.strftime("%M"), xalign=0)
+        self.lbl_min.get_style_context().add_class("pk-lock-mm")
+        self.lbl_min.set_margin_top(-6)
+        digits.pack_start(self.lbl_time, False, False, 0)
+        digits.pack_start(self.lbl_min, False, False, 0)
+        time_row.pack_start(digits, False, False, 0)
+        left_col.pack_start(time_row, False, False, 0)
 
-        self.lbl_time = Gtk.Label(label=time.strftime("%H:%M:%S"))
-        self.lbl_time.get_style_context().add_class("pk-lock-time")
-        center.pack_start(self.lbl_time, False, False, 2)
+        sep = Gtk.Box()
+        sep.set_size_request(264, 1)
+        sep.set_halign(Gtk.Align.START)
+        sep.set_margin_top(16)
+        sep.get_style_context().add_class("pk-lock-sep")
+        left_col.pack_start(sep, False, False, 0)
 
-        lbl_date = Gtk.Label(label=time.strftime("%a %d %b %Y").upper())
-        lbl_date.get_style_context().add_class("pk-lock-sub")
-        center.pack_start(lbl_date, False, False, 0)
+        lbl_date = Gtk.Label(label=time.strftime("%A  ·  %d %B %Y").upper(), xalign=0)
+        lbl_date.set_margin_top(14)
+        lbl_date.get_style_context().add_class("pk-lock-date")
+        left_col.pack_start(lbl_date, False, False, 0)
 
         self.entry = Gtk.Entry()
         self.entry.set_visibility(False)
-        self.entry.set_width_chars(28)
-        self.entry.set_alignment(0.5)
-        self.entry.set_placeholder_text("ACCESS KEY // ...")
+        self.entry.set_size_request(264, 42)
+        self.entry.set_halign(Gtk.Align.START)
+        self.entry.set_alignment(0.0)
+        self.entry.set_margin_top(20)
+        self.entry.set_placeholder_text("  PASSPHRASE")
         self.entry.get_style_context().add_class("pk-lock-entry")
         self.entry.connect("activate", self._on_submit)
-        center.pack_start(self.entry, False, False, 8)
+        left_col.pack_start(self.entry, False, False, 0)
 
-        btn_unlock = Gtk.Button(label="UNLOCK")
-        btn_unlock.get_style_context().add_class("pk-lock-btn")
-        btn_unlock.connect("clicked", lambda *_: self._on_submit(self.entry))
-        center.pack_start(btn_unlock, False, False, 2)
-
-        sep2 = Gtk.Box()
-        sep2.get_style_context().add_class("pk-lock-sep")
-        center.pack_start(sep2, False, False, 2)
-
-        hint = f"ENTER TO UNLOCK · VM: {self.user.upper()}" if self.user in ("arch", "ubuntu") else "ENTER TO UNLOCK  ·  ESC CLEAR"
-        self.lbl_msg = Gtk.Label(label=hint)
+        self.lbl_msg = Gtk.Label(label="", xalign=0)
+        self.lbl_msg.set_margin_top(8)
         self.lbl_msg.get_style_context().add_class("pk-lock-sub")
-        center.pack_start(self.lbl_msg, False, False, 0)
+        left_col.pack_start(self.lbl_msg, False, False, 0)
+
+        # Télémétrie inférieure discrète
+        hud_bot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_u = Gtk.Label(label=f"{self.user.upper()}  ·  HYPRLAND", xalign=0)
+        lbl_u.get_style_context().add_class("pk-lock-sub")
+        lbl_hint = Gtk.Label(label="ENTER UNLOCK  ·  ESC CLEAR", xalign=1)
+        lbl_hint.get_style_context().add_class("pk-lock-sub")
+        hud_bot.pack_start(lbl_u, True, True, 0)
+        hud_bot.pack_end(lbl_hint, False, False, 0)
+        outer.pack_end(hud_bot, False, False, 0)
 
     def _on_draw(self, _w: Any, cr: cairo.Context) -> bool:
         t = self.te.get_active_theme()
         r, g, b = t["colors"]["bg_rgb"]
-        ar, ag, ab = _hex_to_rgb(t["colors"].get("accent", "#38bdf8"))
-        sr, sg, sb = _hex_to_rgb(t["colors"].get("accent_secondary", "#ff4b2b"))
-        cr.save()
-        # Fond 100 % opaque : zéro visibilité sur la barre, la RAM ou les fenêtres derrière
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgb(min(r, 8) / 255.0, min(g, 10) / 255.0, min(b, 14) / 255.0)
-        cr.paint()
-        cr.set_operator(cairo.OPERATOR_OVER)
+        ar, ag, ab = _hex_to_rgb(t["colors"].get("accent", "#ffffff"))
         w = max(1.0, float(self.get_allocated_width()))
         h = max(1.0, float(self.get_allocated_height()))
+        iw, ih = max(1, int(w)), max(1, int(h))
 
-        # Grille architecturale ultra-discrète façon Nihei/HYPE
-        cr.set_source_rgba(ar / 255.0, ag / 255.0, ab / 255.0, 0.045)
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgb(min(r, 10) / 255.0, min(g, 11) / 255.0, min(b, 14) / 255.0)
+        cr.paint()
+
+        if self._bg_pixbuf is not None:
+            if self._bg_surf is None or self._bg_size != (iw, ih):
+                surf = cairo.ImageSurface(cairo.FORMAT_RGB24, iw, ih)
+                scr = cairo.Context(surf)
+                pw = float(self._bg_pixbuf.get_width())
+                ph = float(self._bg_pixbuf.get_height())
+                sc = max(w / max(1.0, pw), h / max(1.0, ph))
+                scr.translate((w - pw * sc) * 0.5, (h - ph * sc) * 0.5)
+                scr.scale(sc, sc)
+                Gdk.cairo_set_source_pixbuf(scr, self._bg_pixbuf, 0.0, 0.0)
+                scr.get_source().set_filter(cairo.FILTER_GOOD)
+                scr.paint()
+                self._bg_surf = surf
+                self._bg_size = (iw, ih)
+            cr.set_source_surface(self._bg_surf, 0.0, 0.0)
+            cr.paint()
+
+        cr.set_operator(cairo.OPERATOR_OVER)
+        # Voile dégradé discret côté gauche pour une lisibilité éditoriale parfaite tout en libérant l'artwork
+        grad = cairo.LinearGradient(0.0, 0.0, w * 0.68, 0.0)
+        grad.add_color_stop_rgba(0.0, min(r, 8) / 255.0, min(g, 9) / 255.0, min(b, 12) / 255.0, 0.72)
+        grad.add_color_stop_rgba(0.55, min(r, 8) / 255.0, min(g, 9) / 255.0, min(b, 12) / 255.0, 0.28)
+        grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.06)
+        cr.set_source(grad)
+        cr.rectangle(0.0, 0.0, w, h)
+        cr.fill()
+
+        # Équerres viseur 1 px aux 4 coins
+        cr.set_source_rgba(ar / 255.0, ag / 255.0, ab / 255.0, 0.34)
         cr.set_line_width(1.0)
-        for gx in range(80, int(w), 120):
-            cr.move_to(float(gx), 0.0)
-            cr.line_to(float(gx), h)
-        for gy in range(80, int(h), 120):
-            cr.move_to(0.0, float(gy))
-            cr.line_to(w, float(gy))
-        cr.stroke()
-
-        # Cadre de verrouillage + réticules de coins
-        cr.set_source_rgba(ar / 255.0, ag / 255.0, ab / 255.0, 0.42)
-        cr.set_line_width(1.2)
-        m = 28.0
+        m = 32.0
         cl = 22.0
         for cx_p, cy_p, dx, dy in (
             (m, m, cl, cl),
@@ -414,12 +490,6 @@ class LockScreenWindow(Gtk.Window):
             cr.line_to(cx_p + dx, cy_p)
             cr.move_to(cx_p, cy_p)
             cr.line_to(cx_p, cy_p + dy)
-        cr.stroke()
-
-        # Ligne de statut supérieure vermillon discrète
-        cr.set_source_rgba(sr / 255.0, sg / 255.0, sb / 255.0, 0.55)
-        cr.move_to(w * 0.5 - 120.0, m)
-        cr.line_to(w * 0.5 + 120.0, m)
         cr.stroke()
         cr.restore()
         return False
@@ -481,7 +551,9 @@ class LockScreenWindow(Gtk.Window):
                 pass
 
     def _tick_clock(self) -> bool:
-        self.lbl_time.set_text(time.strftime("%H:%M:%S"))
+        self.lbl_time.set_text(time.strftime("%H"))
+        if hasattr(self, "lbl_min"):
+            self.lbl_min.set_text(time.strftime("%M"))
         return True
 
     def _on_key(self, _w: Any, ev: Gdk.EventKey) -> bool:
