@@ -47,7 +47,7 @@ window.PROJECT_K_DATA = {
   ],
   "ai": {
     "provider": "gemini",
-    "model": "gemini-2.5-flash",
+    "model": "gemini-helium",
     "ollama_url": "http://127.0.0.1:11434",
     "openai_base_url": "https://api.openai.com/v1",
     "require_confirmation_for_critical": true,

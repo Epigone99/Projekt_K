@@ -508,7 +508,7 @@ def _diag_storage_backend(settings: Dict[str, Any], state_path: Path, rclone_bin
 def _diag_ai_config(settings: Dict[str, Any]) -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "provider": "gemini",
-        "model": "gemini-2.5-flash",
+        "model": "gemini-helium",
         "api_key": "",
         "ollama_url": "http://127.0.0.1:11434",
         "openai_base_url": "https://api.openai.com/v1",

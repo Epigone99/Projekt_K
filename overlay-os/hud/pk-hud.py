@@ -186,7 +186,7 @@ def collect_hud_snapshot(te: Optional[ThemeEngine] = None) -> Dict[str, Any]:
         "launcher": launcher,
         "ai": {
             "provider": ai_cfg.get("provider", "gemini"),
-            "model": ai_cfg.get("model", "gemini-2.5-flash"),
+            "model": ai_cfg.get("model", "gemini-helium"),
             "require_confirmation_for_critical": bool(ai_cfg.get("require_confirmation_for_critical", True)),
         },
         "theme": {

@@ -96,7 +96,7 @@ def default_settings_dict() -> Dict[str, Any]:
         },
         "ai": {
             "provider": "gemini",
-            "model": "gemini-2.5-flash",
+            "model": "gemini-helium",
             "api_key": "",
             "ollama_url": "http://127.0.0.1:11434",
             "openai_base_url": "https://api.openai.com/v1",
@@ -1579,7 +1579,7 @@ entry.pk-hud-entry:focus {{
         ai_cfg = dict(self.settings.get("ai") or {})
         sanitized_ai = {
             "provider": ai_cfg.get("provider", "gemini"),
-            "model": ai_cfg.get("model", "gemini-2.5-flash"),
+            "model": ai_cfg.get("model", "gemini-helium"),
             "ollama_url": ai_cfg.get("ollama_url", "http://127.0.0.1:11434"),
             "openai_base_url": ai_cfg.get("openai_base_url", "https://api.openai.com/v1"),
             "require_confirmation_for_critical": bool(

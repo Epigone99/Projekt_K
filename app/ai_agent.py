@@ -332,12 +332,25 @@ class ProjectKAIAgent:
         ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
         ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
     )
+    DEFAULT_GEMINI_MODEL = "gemini-helium"
     GEMINI_API_MODELS: Tuple[Tuple[str, str], ...] = (
-        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-        ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"),
-        ("gemini-2.0-flash", "Gemini 2.0 Flash"),
+        ("gemini-helium", "Gemini Helium (Rapide · Défaut)"),
+        ("gemini-4-neon", "Gemini 4 Neon (Frontier)"),
+        ("gemini-4-carbon", "Gemini 4 Carbon (Raisonnement Max)"),
+        ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (Ultra-rapide)"),
     )
+    DEPRECATED_GEMINI_MODEL_MAP: Dict[str, str] = {
+        "gemini-2.5-flash": "gemini-helium",
+        "gemini-2.5-pro": "gemini-4-neon",
+        "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-2.0-flash": "gemini-helium",
+        "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-1.5-pro": "gemini-helium",
+        "gemini-1.5-flash": "gemini-helium",
+        "gemini-3.5-flash": "gemini-helium",
+        "gemini-3.7-flash": "gemini-helium",
+        "gemini-4-argon": "gemini-4-carbon",
+    }
     OPENAI_FALLBACK_MODELS: Tuple[Tuple[str, str], ...] = (
         ("gpt-4o-mini", "GPT-4o Mini"),
         ("gpt-4.1-mini", "GPT-4.1 Mini"),
@@ -402,7 +415,7 @@ class ProjectKAIAgent:
         settings = self.theme_engine.load_settings()
         defaults = {
             "provider": "gemini",
-            "model": "gemini-2.5-flash",
+            "model": self.DEFAULT_GEMINI_MODEL,
             "api_key": "",
             "ollama_url": "http://127.0.0.1:11434",
             "openai_base_url": "https://api.openai.com/v1",
@@ -490,7 +503,7 @@ class ProjectKAIAgent:
             elif provider == "agy":
                 ai_cfg["model"] = "gemini-4-neon-medium"
             elif provider == "gemini":
-                ai_cfg["model"] = "gemini-2.5-flash"
+                ai_cfg["model"] = self.DEFAULT_GEMINI_MODEL
             elif provider == "ollama":
                 ai_cfg["model"] = "llama3.2"
             elif provider == "openai":
@@ -1546,9 +1559,56 @@ class ProjectKAIAgent:
         except Exception as exc:
             return False, f"Erreur vérification `agy` : {exc}"
 
+    @classmethod
+    def _normalize_gemini_model(cls, model: str) -> str:
+        raw = (model or "").strip()
+        if not raw:
+            return cls.DEFAULT_GEMINI_MODEL
+        return cls.DEPRECATED_GEMINI_MODEL_MAP.get(raw, raw)
+
+    @staticmethod
+    def _extract_interaction_text(data: Dict[str, Any]) -> str:
+        steps = data.get("steps")
+        if isinstance(steps, list):
+            trailing_chunks: List[str] = []
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if step.get("type") == "model_output":
+                    step_parts: List[str] = []
+                    for item in (step.get("content") or []):
+                        if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                            step_parts.append(str(item["text"]))
+                    if step_parts:
+                        trailing_chunks.append("".join(step_parts))
+                else:
+                    trailing_chunks.clear()
+            if trailing_chunks:
+                return "".join(trailing_chunks).strip()
+            all_parts: List[str] = []
+            for step in steps:
+                if isinstance(step, dict) and step.get("type") == "model_output":
+                    for item in (step.get("content") or []):
+                        if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                            all_parts.append(str(item["text"]))
+            if all_parts:
+                return "".join(all_parts).strip()
+        out_txt = data.get("output_text")
+        if isinstance(out_txt, str) and out_txt.strip():
+            return out_txt.strip()
+        candidates = data.get("candidates") or []
+        if candidates and isinstance(candidates, list):
+            content = candidates[0].get("content") or {}
+            parts = content.get("parts") or []
+            return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        return ""
+
     @staticmethod
     def _is_valid_agy_model(model: str) -> bool:
         clean = (model or "").strip().lower()
+        api_only_ids = {m[0].lower() for m in ProjectKAIAgent.GEMINI_API_MODELS}
+        if clean in api_only_ids:
+            return False
         return clean.startswith(("gemini-4-", "gemini-helium", "gemini-pro-orchestrator", "claude-"))
 
     def list_available_models(self, provider: Optional[str] = None, timeout: float = 4.0) -> List[Dict[str, str]]:
@@ -1663,14 +1723,15 @@ class ProjectKAIAgent:
             return False, str(exc)[:220]
 
     @staticmethod
-    def verify_gemini_key(api_key: str, model: str = "gemini-2.5-flash", timeout: float = 6.0) -> Tuple[bool, str]:
+    def verify_gemini_key(api_key: str, model: str = "gemini-helium", timeout: float = 6.0) -> Tuple[bool, str]:
         key = (api_key or "").strip()
         if not key:
             return False, "Clé API vide."
-        mdl = (model or "gemini-2.5-flash").strip()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}?key={key}"
+        mdl = ProjectKAIAgent._normalize_gemini_model(model)
+        base_url = os.environ.get("PROJECT_K_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+        url = f"{base_url}/v1beta/models/{mdl}"
         try:
-            req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, headers={"x-goog-api-key": key}, method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             name = data.get("displayName") or data.get("name") or mdl
@@ -1857,7 +1918,7 @@ class ProjectKAIAgent:
             if sw_reply:
                 return {"reply": f"{sw_reply}\n[via Super Swarm éco]", "needs_ui_refresh": False, "via_swarm": True}
         provider = cfg.get("provider", "gemini")
-        model = cfg.get("model", "gemini-2.5-flash")
+        model = cfg.get("model", self.DEFAULT_GEMINI_MODEL)
         sys_ctx = self._build_system_context()
 
         if provider == "agy":
@@ -1875,35 +1936,40 @@ class ProjectKAIAgent:
 
         elif provider == "gemini":
             api_key = cfg.get("api_key") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+            mdl = self._normalize_gemini_model(model)
             if not api_key:
                 return {
                     "reply": (
-                        f"[Mode Local Actif • {provider.upper()} ({model}) non connecté]\n"
+                        f"[Mode Local Actif • {provider.upper()} ({mdl}) non connecté]\n"
                         "Commandes directes dispo : « ferme zen », « ouvre perf », « fenêtres », « thème cosmic/neon/mono », « copie ... », « exec ... ».\n"
                         "Renseigne `GEMINI_API_KEY`, ou connecte Google (`agy login`) / Super_Swarm via ⚡ compte."
                     ),
                     "needs_ui_refresh": False,
                 }
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            base_url = os.environ.get("PROJECT_K_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+            url = f"{base_url}/v1/interactions"
             payload = {
-                "system_instruction": {"parts": [{"text": sys_ctx}]},
-                "contents": [{"parts": [{"text": user_prompt}]}],
+                "model": mdl,
+                "system_instruction": sys_ctx,
+                "input": user_prompt,
+                "store": False,
             }
             try:
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key,
+                        "Api-Revision": "2026-05-20",
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                    candidates = data.get("candidates") or []
-                    if candidates:
-                        content = candidates[0].get("content") or {}
-                        parts = content.get("parts") or []
-                        ans = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-                        return {"reply": ans.strip(), "needs_ui_refresh": False}
+                    ans = self._extract_interaction_text(data)
+                    if ans:
+                        return {"reply": ans, "needs_ui_refresh": False}
                     return {"reply": "Réponse Gemini vide.", "needs_ui_refresh": False}
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as e:
                 return {"reply": f"Erreur API Gemini : {e}", "needs_ui_refresh": False}
@@ -2008,7 +2074,7 @@ class ProjectKAIAgent:
 
         cfg = self.get_ai_config()
         provider = cfg.get("provider", "gemini")
-        model = cfg.get("model", "gemini-2.5-flash")
+        model = cfg.get("model", self.DEFAULT_GEMINI_MODEL)
         sys_ctx = self._build_system_context()
         turns = list(history or [])[-12:]
 
@@ -2038,32 +2104,40 @@ class ProjectKAIAgent:
             api_key = cfg.get("api_key") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
             if not api_key:
                 return self._query_llm(text)
-            contents: List[Dict[str, Any]] = []
-            for m in turns:
-                role = "model" if m.get("role") in ("assistant", "model") else "user"
-                msg_txt = str(m.get("text") or m.get("content") or "").strip()
-                if msg_txt:
-                    contents.append({"role": role, "parts": [{"text": msg_txt}]})
-            contents.append({"role": "user", "parts": [{"text": text}]})
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            mdl = self._normalize_gemini_model(model)
+            if turns:
+                input_steps: List[Dict[str, Any]] = []
+                for m in turns:
+                    step_type = "model_output" if m.get("role") in ("assistant", "model") else "user_input"
+                    msg_txt = str(m.get("text") or m.get("content") or "").strip()
+                    if msg_txt:
+                        input_steps.append({"type": step_type, "content": [{"type": "text", "text": msg_txt}]})
+                input_steps.append({"type": "user_input", "content": [{"type": "text", "text": text}]})
+                req_input: Any = input_steps
+            else:
+                req_input = text
+            base_url = os.environ.get("PROJECT_K_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+            url = f"{base_url}/v1/interactions"
             payload = {
-                "system_instruction": {"parts": [{"text": sys_ctx}]},
-                "contents": contents,
-                "generationConfig": {"temperature": 0.4},
+                "model": mdl,
+                "system_instruction": sys_ctx,
+                "input": req_input,
+                "store": False,
             }
             try:
                 req = urllib.request.Request(
                     url,
                     data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": api_key,
+                        "Api-Revision": "2026-05-20",
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=18) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                candidates = data.get("candidates") or []
-                if candidates:
-                    parts = (candidates[0].get("content") or {}).get("parts") or []
-                    raw_reply = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+                raw_reply = self._extract_interaction_text(data)
             except Exception as e:
                 return {"reply": f"Erreur API Gemini : {e}", "needs_ui_refresh": False}
         elif provider == "openai":

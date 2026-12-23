@@ -302,7 +302,7 @@ else
         gtk3 gtk-layer-shell webkit2gtk-4.1 vte3
         gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad
         neovim ripgrep fd keepassxc rclone git rsync curl ttf-jetbrains-mono ttf-dejavu
-        mesa vulkan-icd-loader
+        mesa vulkan-icd-loader gcc pkgconf mpv
     )
     [[ "$INSTALL_EXTRA_APPS" == "1" ]] && PKGS+=(discord)
     pacman -S --noconfirm --needed "${PKGS[@]}"
@@ -336,7 +336,7 @@ echo "[4/5] Déploiement de Project_K et de tes configurations..."
 rm -rf "/home/${PK_USER}/Project_k"
 mkdir -p "/home/${PK_USER}/Project_k"
 if command -v rsync >/dev/null 2>&1; then
-    rsync -a --exclude=refs "$SRC/" "/home/${PK_USER}/Project_k/"
+    rsync -a --exclude=refs --exclude=.agents --exclude=.super_swarm --exclude=__pycache__ --exclude=native/bin "$SRC/" "/home/${PK_USER}/Project_k/"
 else
     cp -a "$SRC/." "/home/${PK_USER}/Project_k/"
 fi
@@ -355,6 +355,10 @@ sed -i "s/kb_layout = \"fr\"/kb_layout = \"${HYPR_KB}\"/" "/home/${PK_USER}/Proj
 sed -i "s/kb_layout = fr/kb_layout = ${HYPR_KB}/" "/home/${PK_USER}/Project_k/overlay-os/hyprland.conf" 2>/dev/null || true
 
 chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}"
+if [[ "$PK_EDITION" == "normal" && -f "/home/${PK_USER}/Project_k/native/build.sh" ]]; then
+    echo "  -> Compilation des moteurs natifs (pk-walld, pk-fx, pk-sysinfo)..."
+    su - "$PK_USER" -c 'cd ~/Project_k && bash ./native/build.sh' || true
+fi
 su - "$PK_USER" -c 'cd ~/Project_k && bash ./install.sh --full'
 # Supprimer la copie tampon du profil Zen une fois déployée dans ~/.zen (économise ~50 Mo de RAM)
 rm -rf "/home/${PK_USER}/Project_k/zen-custom/user-profile" 2>/dev/null || true

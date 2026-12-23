@@ -1177,7 +1177,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         # Point d'état actif (vermillon si écoute/busy/offline, cyan si connecté)
         cfg = self.ai_agent.get_ai_config()
         prov = str(cfg.get("provider", "gemini")).upper()
-        mdl = str(cfg.get("model", "gemini-2.5-flash"))
+        mdl = str(cfg.get("model", "gemini-helium"))
         live = (
             (prov == "AGY" and bool(self._agy_signed_in))
             or (prov == "GEMINI" and bool(cfg.get("api_key")))
@@ -1545,10 +1545,11 @@ class AgentWindow(BaseMinimalViewerWindow):
             "claude-sonnet-5-5-medium": "Sonnet 5.5",
             "claude-sonnet-5-5-high": "Sonnet High",
             "claude-opus-5-5-medium": "Opus 5.5",
-            "gemini-2.5-flash": "2.5 Flash",
-            "gemini-2.5-pro": "2.5 Pro",
-            "gemini-2.5-flash-lite": "2.5 Lite",
-            "gemini-2.0-flash": "2.0 Flash",
+            "gemini-helium": "Helium",
+            "gemini-4-neon": "4 Neon",
+            "gemini-4-carbon": "4 Carbon",
+            "gemini-3.5-flash-lite": "3.5 Lite",
+            "gemini-4-hydrogen": "4 H2",
             "super-swarm": "Super_Swarm",
         }
         lbl = short_map.get(raw, raw[:14])
@@ -2419,7 +2420,8 @@ class AgentWindow(BaseMinimalViewerWindow):
                 lbl_msg.set_text("Colle d'abord une clé API.")
                 return
             cur_m = str(self.ai_agent.get_ai_config().get("model") or "")
-            mdl = cur_m if cur_m.startswith("gemini-2.") else "gemini-2.5-flash"
+            valid_api = {m[0] for m in ProjectKAIAgent.GEMINI_API_MODELS}
+            mdl = cur_m if cur_m in valid_api else ProjectKAIAgent.DEFAULT_GEMINI_MODEL
             if os.environ.get("PROJECT_K_DRY_RUN") == "1":
                 self.ai_agent.set_provider("gemini", model=mdl, api_key=raw_k)
                 self._refresh_connection_badge()

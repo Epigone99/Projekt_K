@@ -117,17 +117,17 @@ class TestInfraSelfCheck(IsolatedProjectKTestCase):
                 body2 = json.loads(resp2.read().decode())
             self.assertEqual(body2["choices"][0]["message"]["content"], "PONG_E2E")
 
-            # Gemini /v1beta/models/...:generateContent
+            # Gemini Interactions API /v1/interactions
             req3 = urllib.request.Request(
-                f"{srv.base_url}/v1beta/models/gemini-2.5-flash:generateContent",
-                data=json.dumps({"contents": []}).encode(),
-                headers={"Content-Type": "application/json"},
+                f"{srv.base_url}/v1/interactions",
+                data=json.dumps({"model": "gemini-helium", "input": "ping"}).encode(),
+                headers={"Content-Type": "application/json", "x-goog-api-key": "fake"},
                 method="POST",
             )
             with urllib.request.urlopen(req3, timeout=5) as resp3:
                 body3 = json.loads(resp3.read().decode())
             self.assertEqual(
-                body3["candidates"][0]["content"]["parts"][0]["text"], "PONG_E2E"
+                body3["steps"][0]["content"][0]["text"], "PONG_E2E"
             )
             self.assertEqual(len(srv.recorded_requests), 3)
 

@@ -830,15 +830,25 @@ class TestProjectKAIAgent(_IsolatedProjectKTestCase):
             self.assertEqual(req.get_header("Authorization"), "Bearer sk-test-123")
             self.assertEqual(res["reply"], "Réponse OpenAI OK")
 
-        # Gemini mocked
+        # Gemini mocked (Interactions API v1)
         ai.set_provider("gemini", api_key="gem-key-1")
         with mock.patch(
             "urllib.request.urlopen",
             return_value=_FakeHTTPResponse(
-                {"candidates": [{"content": {"parts": [{"text": "Réponse Gemini OK"}]}}]}
+                {
+                    "id": "int_1",
+                    "status": "completed",
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Réponse Gemini OK"}]}],
+                }
             ),
-        ):
+        ) as m_gem:
             res = ai.process_prompt("Bonjour Gemini")
+            g_req = m_gem.call_args.args[0]
+            self.assertTrue(g_req.full_url.endswith("/v1/interactions"))
+            self.assertEqual(g_req.get_header("X-goog-api-key"), "gem-key-1")
+            self.assertEqual(g_req.get_header("Api-revision"), "2026-05-20")
+            g_body = json.loads(g_req.data.decode("utf-8"))
+            self.assertEqual(g_body["model"], "gemini-helium")
             self.assertEqual(res["reply"], "Réponse Gemini OK")
 
         # Ollama mocked

@@ -353,7 +353,7 @@ class IsolatedProjectKEnv:
             },
             "ai": {
                 "provider": "gemini",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-helium",
                 "api_key": "",
                 "ollama_url": "http://127.0.0.1:11434",
                 "openai_base_url": "https://api.openai.com/v1",
@@ -716,6 +716,17 @@ class LocalAIMockServer:
                                 "index": 0,
                                 "message": {"role": "assistant", "content": reply},
                                 "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                elif "/interactions" in self.path:
+                    payload = {
+                        "id": "int_e2e",
+                        "status": "completed",
+                        "steps": [
+                            {
+                                "type": "model_output",
+                                "content": [{"type": "text", "text": reply}],
                             }
                         ],
                     }

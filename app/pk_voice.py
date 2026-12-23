@@ -50,6 +50,8 @@ VOSK_FR_MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-fr-0.2
 VOICE_CFG_PATH = Path.home() / ".config" / "project_k" / "voice.json"
 DEFAULT_VOICE_ID = "edge:fr-FR-RemyMultilingualNeural"
 DEFAULT_VOICE_SPEED = 1.04
+DEFAULT_GEMINI_STT_MODEL = "gemini-transcribe-1"
+DEFAULT_GEMINI_TTS_MODELS: Tuple[str, ...] = ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
 
 VOICE_PRESETS: List[Dict[str, str]] = [
     {
@@ -94,7 +96,7 @@ VOICE_PRESETS: List[Dict[str, str]] = [
         "engine": "gemini",
         "voice": "Charon",
         "tier": "STUDIO API",
-        "style": "Parle en français naturel, d'une voix masculine calme, posée, chaleureuse et humaine, sans intonation robotique :",
+        "style": "Parle en français naturel, d'une voix masculine calme, posée, chaleureuse et humaine, sans intonation robotique",
         "desc": "Synthèse studio Gemini Native TTS (nécessite clé API Gemini)",
     },
     {
@@ -103,7 +105,7 @@ VOICE_PRESETS: List[Dict[str, str]] = [
         "engine": "gemini",
         "voice": "Aoede",
         "tier": "STUDIO API",
-        "style": "Parle en français naturel, d'une voix féminine fluide, douce, naturelle et détendue :",
+        "style": "Parle en français naturel, d'une voix féminine fluide, douce, naturelle et détendue",
         "desc": "Synthèse studio Gemini Native TTS (nécessite clé API Gemini)",
     },
     {
@@ -112,7 +114,7 @@ VOICE_PRESETS: List[Dict[str, str]] = [
         "engine": "gemini",
         "voice": "Kore",
         "tier": "STUDIO API",
-        "style": "Parle en français naturel, d'une voix féminine claire, assurée et expressive :",
+        "style": "Parle en français naturel, d'une voix féminine claire, assurée et expressive",
         "desc": "Synthèse studio Gemini Native TTS (nécessite clé API Gemini)",
     },
     {
@@ -1193,34 +1195,67 @@ def _transcribe_whisper(wav_path: Path, lang: str = "fr") -> Optional[str]:
     return None
 
 
-def _transcribe_gemini(wav_path: Path, api_key: str, model: str = "gemini-2.5-flash") -> Tuple[bool, str]:
+def _extract_gemini_interaction_text(data: Dict[str, Any]) -> str:
+    steps = data.get("steps")
+    if isinstance(steps, list):
+        parts: List[str] = []
+        for step in steps:
+            if isinstance(step, dict) and step.get("type") == "model_output":
+                for item in (step.get("content") or []):
+                    if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                        parts.append(str(item["text"]))
+        if parts:
+            return " ".join(p.strip() for p in parts if p.strip()).strip()
+    out_txt = data.get("output_text")
+    if isinstance(out_txt, str) and out_txt.strip():
+        return out_txt.strip()
+    cands = data.get("candidates") or []
+    parts_c = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+    return "".join(p.get("text", "") for p in parts_c if isinstance(p, dict)).strip()
+
+
+def _transcribe_gemini(
+    wav_path: Path,
+    api_key: str,
+    model: str = DEFAULT_GEMINI_STT_MODEL,
+    lang: str = "fr",
+) -> Tuple[bool, str]:
     b64_audio = base64.b64encode(wav_path.read_bytes()).decode("ascii")
-    mdl = model if model.startswith("gemini-2") else "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={api_key}"
+    env_model = os.environ.get("PROJECT_K_GEMINI_STT_MODEL", "").strip()
+    raw_m = (model or "").strip()
+    if env_model:
+        mdl = env_model
+    elif raw_m and "transcribe" in raw_m:
+        mdl = raw_m
+    else:
+        mdl = DEFAULT_GEMINI_STT_MODEL
+    base_url = os.environ.get("PROJECT_K_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    url = f"{base_url}/v1beta/interactions"
+    lang_map = {"fr": "fr-FR", "en": "en-US", "es": "es-ES", "de": "de-DE"}
+    raw_lang = (lang or "").strip()
+    bcp47 = lang_map.get(raw_lang.lower(), raw_lang if "-" in raw_lang else "")
+    t_cfg: Dict[str, Any] = {"mode": "smart"}
+    if bcp47:
+        t_cfg["language_codes"] = [bcp47]
     payload = {
-        "contents": [
-            {
-                "parts": [
-                    {
-                        "text": "Transcris fidèlement la parole de cet audio en français. Retourne uniquement le texte transcrit, sans guillemets ni commentaire. Si aucun mot n'est audible, retourne [SILENCE]."
-                    },
-                    {"inline_data": {"mime_type": "audio/wav", "data": b64_audio}},
-                ]
-            }
-        ],
-        "generationConfig": {"temperature": 0.0},
+        "model": mdl,
+        "input": [{"type": "audio", "mime_type": "audio/wav", "data": b64_audio}],
+        "generation_config": {"transcription_config": t_cfg},
+        "store": False,
     }
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "Api-Revision": "2026-05-20",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    cands = data.get("candidates") or []
-    parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
-    txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+    txt = _extract_gemini_interaction_text(data)
     if not txt or txt.strip().upper() == "[SILENCE]":
         return False, "Aucune parole détectée."
     return True, txt
@@ -1314,7 +1349,7 @@ def transcribe_audio(wav_path: Path, ai_agent: Optional[Any] = None, lang: str =
 
     if prov == "gemini" and gem_key:
         try:
-            ok, msg = _transcribe_gemini(wav_path, gem_key, str(cfg.get("model") or "gemini-2.5-flash"))
+            ok, msg = _transcribe_gemini(wav_path, gem_key, lang=lang)
             return ok, msg, "gemini"
         except Exception as exc:
             return False, f"Erreur STT Gemini : {exc}", "gemini"
@@ -1336,7 +1371,7 @@ def transcribe_audio(wav_path: Path, ai_agent: Optional[Any] = None, lang: str =
 
     if gem_key:
         try:
-            ok, msg = _transcribe_gemini(wav_path, gem_key)
+            ok, msg = _transcribe_gemini(wav_path, gem_key, lang=lang)
             return ok, msg, "gemini"
         except Exception:
             pass
@@ -1757,57 +1792,83 @@ class VoiceSpeaker:
         style_prompt: str,
     ) -> Optional[Tuple[bytes, int]]:
         env_model = os.environ.get("PROJECT_K_GEMINI_TTS_MODEL", "").strip()
-        models = (env_model,) if env_model else ("gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts")
+        models = (env_model,) if env_model else DEFAULT_GEMINI_TTS_MODELS
         base_url = os.environ.get("PROJECT_K_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
-        prompt = f"{style_prompt} {chunk_text}".strip() if style_prompt else chunk_text
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {
-                        "prebuiltVoiceConfig": {
-                            "voiceName": voice_name,
-                        }
-                    }
-                },
-            },
-        }
-        body = json.dumps(payload).encode("utf-8")
+        text_item: Dict[str, Any] = {"type": "text", "text": chunk_text}
+        clean_style = (style_prompt or "").strip().rstrip(" :")
+        if clean_style:
+            text_item["annotations"] = [{"type": "speech_metadata", "style": clean_style}]
         for mdl in models:
-            url = f"{base_url}/v1beta/models/{mdl}:generateContent?key={api_key}"
+            url = f"{base_url}/v1beta/interactions"
+            payload = {
+                "model": mdl,
+                "input": [{"type": "user_input", "content": [text_item]}],
+                "response_format": {"type": "audio"},
+                "generation_config": {"speech_config": [{"voice": voice_name}]},
+                "store": False,
+            }
             req = urllib.request.Request(
                 url,
-                data=body,
-                headers={"Content-Type": "application/json"},
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                    "Api-Revision": "2026-05-20",
+                },
                 method="POST",
             )
             try:
                 with urllib.request.urlopen(req, timeout=18) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                cands = data.get("candidates") or []
-                parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
-                for p in parts:
-                    if not isinstance(p, dict):
-                        continue
-                    inl = p.get("inlineData") or p.get("inline_data") or {}
-                    b64 = inl.get("data") or ""
-                    mime = str(inl.get("mimeType") or inl.get("mime_type") or "")
-                    if not b64:
-                        continue
-                    raw = base64.b64decode(b64)
-                    rate = 24000
-                    m_rate = re.search(r"rate=(\d+)", mime)
-                    if m_rate:
-                        try:
-                            parsed_r = int(m_rate.group(1))
-                            if 8000 <= parsed_r <= 48000:
-                                rate = parsed_r
-                        except ValueError:
-                            pass
-                    if raw.startswith(b"RIFF") and b"WAVE" in raw[:16]:
+                b64 = ""
+                mime = ""
+                steps = data.get("steps")
+                if isinstance(steps, list):
+                    for step in reversed(steps):
+                        if not isinstance(step, dict) or step.get("type") != "model_output":
+                            continue
+                        for item in reversed(step.get("content") or []):
+                            if isinstance(item, dict) and item.get("type") == "audio" and item.get("data"):
+                                b64 = str(item.get("data") or "")
+                                mime = str(item.get("mime_type") or item.get("mimeType") or "")
+                                break
+                        if b64:
+                            break
+                if not b64:
+                    cands = data.get("candidates") or []
+                    parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+                    for p in parts:
+                        if not isinstance(p, dict):
+                            continue
+                        inl = p.get("inlineData") or p.get("inline_data") or {}
+                        cand_b64 = inl.get("data") or ""
+                        if cand_b64:
+                            b64 = str(cand_b64)
+                            mime = str(inl.get("mimeType") or inl.get("mime_type") or "")
+                            break
+                if not b64:
+                    continue
+                raw = base64.b64decode(b64)
+                rate = 24000
+                if raw[:4] == b"RIFF" and b"WAVE" in raw[:16]:
+                    try:
+                        with wave.open(io.BytesIO(raw), "rb") as wf:
+                            sr = int(wf.getframerate())
+                            if 8000 <= sr <= 48000:
+                                rate = sr
+                            pcm = wf.readframes(wf.getnframes())
+                        return pcm, rate
+                    except Exception:
                         raw = strip_wav_header(raw)
-                    return raw, rate
+                m_rate = re.search(r"rate=(\d+)", mime)
+                if m_rate:
+                    try:
+                        parsed_r = int(m_rate.group(1))
+                        if 8000 <= parsed_r <= 48000:
+                            rate = parsed_r
+                    except ValueError:
+                        pass
+                return raw, rate
             except Exception:
                 continue
         return None

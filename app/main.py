@@ -908,7 +908,7 @@ class ProjectKWindow(Gtk.Window):
         self.entry_ai_model.set_width_chars(12)
         self.entry_ai_model.set_hexpand(True)
         self.entry_ai_model.get_style_context().add_class("pk-minimal-entry")
-        self.entry_ai_model.set_placeholder_text("gemini-2.5-flash / llama3.2 / gpt-4o-mini...")
+        self.entry_ai_model.set_placeholder_text("gemini-helium / llama3.2 / gpt-4o-mini...")
         self.entry_ai_model.connect("activate", lambda *_: self._on_save_ai_settings())
         grid_ai.attach(lbl_model, 0, 1, 1, 1)
         grid_ai.attach(self.entry_ai_model, 1, 1, 1, 1)

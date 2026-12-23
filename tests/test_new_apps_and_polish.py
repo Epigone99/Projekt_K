@@ -850,39 +850,53 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                     clip_res = ag.execute_tool("clipboard_copy", {"text": "netrunner"})
                     self.assertTrue(clip_res["ok"])
 
-        # 2. Vérification clé Google AI Studio & process_chat avec [PK_ACTION]
+        # 2. Vérification clé Google AI Studio & process_chat avec [PK_ACTION] (Interactions API v1)
         fake_resp = mock.MagicMock()
-        fake_resp.read.return_value = json.dumps({"displayName": "Gemini 2.5 Flash"}).encode("utf-8")
+        fake_resp.read.return_value = json.dumps({"displayName": "Gemini Helium"}).encode("utf-8")
         fake_resp.__enter__.return_value = fake_resp
-        with mock.patch.object(urllib.request, "urlopen", return_value=fake_resp):
-            ok_k, msg_k = ProjectKAIAgent.verify_gemini_key("AIza-fake-test-key", model="gemini-2.5-flash")
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_resp) as m_ver:
+            ok_k, msg_k = ProjectKAIAgent.verify_gemini_key("AIza-fake-test-key", model="gemini-helium")
             self.assertTrue(ok_k)
-            self.assertIn("Gemini 2.5 Flash", msg_k)
+            self.assertIn("Gemini Helium", msg_k)
+            v_req = m_ver.call_args.args[0]
+            self.assertNotIn("?key=", v_req.full_url)
+            self.assertEqual(v_req.get_header("X-goog-api-key"), "AIza-fake-test-key")
 
-        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="AIza-fake-test-key")
+        ag.set_provider("gemini", model="gemini-helium", api_key="AIza-fake-test-key")
         fake_chat_resp = mock.MagicMock()
         fake_chat_resp.read.return_value = json.dumps(
             {
-                "candidates": [
+                "id": "int_chat_1",
+                "status": "completed",
+                "steps": [
                     {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": 'Fichier mis à jour.\n[PK_ACTION:{"tool":"write_file","params":{"path":"'
-                                    + str(note_p)
-                                    + '","content":"maj gemini\\n"}}]'
-                                }
-                            ]
-                        }
+                        "type": "model_output",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": 'Fichier mis à jour.\n[PK_ACTION:{"tool":"write_file","params":{"path":"'
+                                + str(note_p)
+                                + '","content":"maj gemini\\n"}}]',
+                            }
+                        ],
                     }
-                ]
+                ],
             }
         ).encode("utf-8")
         fake_chat_resp.__enter__.return_value = fake_chat_resp
-        with mock.patch.object(urllib.request, "urlopen", return_value=fake_chat_resp):
+        with mock.patch.object(urllib.request, "urlopen", return_value=fake_chat_resp) as m_chat:
             chat_res = ag.process_chat("Mets à jour cyber_note.md", history=[{"role": "user", "text": "salut"}])
             self.assertTrue(chat_res["ok"])
             self.assertEqual(note_p.read_text(encoding="utf-8"), "maj gemini\n")
+            c_req = m_chat.call_args.args[0]
+            self.assertTrue(c_req.full_url.endswith("/v1/interactions"))
+            self.assertEqual(c_req.get_header("X-goog-api-key"), "AIza-fake-test-key")
+            c_body = json.loads(c_req.data.decode("utf-8"))
+            self.assertEqual(c_body["model"], "gemini-helium")
+            self.assertNotIn("temperature", c_body)
+            self.assertNotIn("generationConfig", c_body)
+            self.assertIsInstance(c_body["input"], list)
+            self.assertEqual(c_body["input"][-1]["type"], "user_input")
 
         # 3. Sélecteur de fenêtres pk-switch (Super = bureau actuel, Super+Tab = tous bureaux)
         sw_spec = importlib.util.spec_from_file_location(
@@ -1079,7 +1093,7 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                 ss.close()
 
         # 6. Agent IA : réponse hors-ligne propre, contrôle fenêtres (`ferme zen`), thème cosmic, et barre OAuth démasquée
-        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="")
+        ag.set_provider("gemini", model="gemini-helium", api_key="")
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
             offline = ag.process_chat("Explique brièvement", history=[])
             self.assertNotIn("Tu es l'Agent IA central", offline["reply"])
@@ -1187,11 +1201,13 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             agy_models = ag.list_available_models("agy")
             self.assertEqual([m["id"] for m in agy_models], ["gemini-4-carbon-medium", "claude-sonnet-5-5-medium"])
 
-        self.assertEqual([m["id"] for m in ag.list_available_models("gemini")][:2], ["gemini-2.5-flash", "gemini-2.5-pro"])
+        self.assertEqual([m["id"] for m in ag.list_available_models("gemini")][:2], ["gemini-helium", "gemini-4-neon"])
+        self.assertEqual(ag._normalize_gemini_model("gemini-2.5-flash"), "gemini-helium")
+        self.assertFalse(ag._is_valid_agy_model("gemini-helium"))
         with mock.patch.object(ag, "find_agy_bin", return_value="/usr/local/bin/agy"), \
              mock.patch("app.ai_agent.subprocess.run") as m_agy_sub:
             m_agy_sub.return_value = mock.MagicMock(returncode=0, stdout="OK_NO_INVALID_MODEL", stderr="")
-            ok_q, txt_q = ag._query_agy_cli("salut", model="gemini-2.5-flash")
+            ok_q, txt_q = ag._query_agy_cli("salut", model="gemini-helium")
             self.assertTrue(ok_q and txt_q == "OK_NO_INVALID_MODEL")
             called_cmd = m_agy_sub.call_args.args[0]
             self.assertNotIn("--model", called_cmd)
@@ -1270,7 +1286,7 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             ok_v, txt_v, eng_v = pk_voice_mod.transcribe_audio(wav_tmp, ai_agent=ag)
             self.assertTrue(ok_v)
             self.assertEqual((txt_v, eng_v), ("ferme zen", "vosk"))
-        ag.set_provider("gemini", model="gemini-2.5-flash", api_key="AIza-fake")
+        ag.set_provider("gemini", model="gemini-helium", api_key="AIza-fake")
         with mock.patch.object(pk_voice_mod, "_transcribe_vosk", return_value=None), \
              mock.patch.object(pk_voice_mod, "_transcribe_whisper", return_value=None), \
              mock.patch.object(pk_voice_mod, "_transcribe_gemini", return_value=(True, "ouvre perf")):
@@ -2112,10 +2128,20 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertFalse(speaker._register_proc(old_gen, fake_proc))
         fake_proc.terminate.assert_called_once()
 
-        # Gemini Native TTS via serveur loopback HTTP
+        # Gemini Native TTS & Transcribe 1 via serveur loopback HTTP (Interactions API v1beta)
+        import io
+        import wave
+
         captured_reqs = []
+        captured_stt = []
         pcm_sample = b"\x01\x00\x02\x00" * 40
-        b64_pcm = base64.b64encode(pcm_sample).decode("ascii")
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(pcm_sample)
+        b64_wav = base64.b64encode(wav_buf.getvalue()).decode("ascii")
 
         class _GeminiTTSHandler(BaseHTTPRequestHandler):
             def log_message(self, _fmt, *_args):
@@ -2124,23 +2150,36 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
-                captured_reqs.append({"path": self.path, "body": body})
-                resp = {
-                    "candidates": [
-                        {
-                            "content": {
-                                "parts": [
-                                    {
-                                        "inlineData": {
-                                            "mimeType": "audio/L16;rate=24000",
-                                            "data": b64_pcm,
-                                        }
-                                    }
-                                ]
-                            }
-                        }
-                    ]
+                rec = {
+                    "path": self.path,
+                    "api_key": self.headers.get("x-goog-api-key"),
+                    "body": body,
                 }
+                if body.get("model") == "gemini-transcribe-1":
+                    captured_stt.append(rec)
+                    resp = {
+                        "id": "int_stt_1",
+                        "status": "completed",
+                        "steps": [{"type": "model_output", "content": [{"type": "text", "text": "ouvre perf"}]}],
+                    }
+                else:
+                    captured_reqs.append(rec)
+                    resp = {
+                        "id": "int_tts_1",
+                        "status": "completed",
+                        "steps": [
+                            {
+                                "type": "model_output",
+                                "content": [
+                                    {
+                                        "type": "audio",
+                                        "mime_type": "audio/wav",
+                                        "data": b64_wav,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
                 raw = json.dumps(resp).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -2153,11 +2192,12 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         srv_th.start()
         try:
             played_pcm = []
+            stt_wav = self.troot / "stt_test.wav"
+            stt_wav.write_bytes(wav_buf.getvalue())
             with mock.patch.dict(
                 os.environ,
                 {
                     "PROJECT_K_GEMINI_BASE_URL": f"http://127.0.0.1:{srv.server_address[1]}",
-                    "PROJECT_K_GEMINI_TTS_MODEL": "gemini-2.5-flash-preview-tts",
                     "GEMINI_API_KEY": "fake-key-test",
                 },
                 clear=False,
@@ -2173,12 +2213,27 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                     pkv.get_voice_preset("gemini:Charon"),
                     None,
                 )
+                ok_stt, txt_stt = pkv._transcribe_gemini(stt_wav, "fake-key-test", lang="fr")
             self.assertTrue(ok_gem)
             self.assertEqual(len(captured_reqs), 1)
-            gen_cfg = captured_reqs[0]["body"]["generationConfig"]
-            self.assertEqual(gen_cfg["responseModalities"], ["AUDIO"])
-            self.assertEqual(gen_cfg["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Charon")
+            self.assertEqual(captured_reqs[0]["path"], "/v1beta/interactions")
+            self.assertEqual(captured_reqs[0]["api_key"], "fake-key-test")
+            t_body = captured_reqs[0]["body"]
+            self.assertEqual(t_body["model"], "gemini-3.8-flash-tts")
+            self.assertEqual(t_body["response_format"], {"type": "audio"})
+            self.assertEqual(t_body["generation_config"]["speech_config"][0]["voice"], "Charon")
+            self.assertEqual(t_body["input"][0]["content"][0]["annotations"][0]["type"], "speech_metadata")
             self.assertEqual(played_pcm, [(pcm_sample, 24000)])
+
+            self.assertTrue(ok_stt)
+            self.assertEqual(txt_stt, "ouvre perf")
+            self.assertEqual(len(captured_stt), 1)
+            self.assertEqual(captured_stt[0]["path"], "/v1beta/interactions")
+            self.assertEqual(captured_stt[0]["api_key"], "fake-key-test")
+            s_body = captured_stt[0]["body"]
+            self.assertEqual(s_body["model"], "gemini-transcribe-1")
+            self.assertEqual(s_body["input"][0]["mime_type"], "audio/wav")
+            self.assertEqual(s_body["generation_config"]["transcription_config"]["mode"], "smart")
         finally:
             srv.shutdown()
             srv.server_close()
@@ -3056,6 +3111,35 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertIn("no_anim = true", lua_txt)
         self.assertIn("pk-wallpaper", conf_txt)
         self.assertIn("no_anim on", conf_txt)
+
+    def test_no_deprecated_gemini_defaults(self) -> None:
+        """Garde anti-régression : aucun défaut gemini-2.5-flash / gemini-2.0-flash / preview-tts dans le code."""
+        targets = [
+            *REPO_ROOT.joinpath("app").rglob("*.py"),
+            *REPO_ROOT.joinpath("overlay-os").rglob("*.py"),
+            REPO_ROOT / "config" / "settings.json",
+            REPO_ROOT / "pkctl",
+            REPO_ROOT / "zen-custom" / "startpage" / "index.html",
+        ]
+        legacy_tokens = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-preview-tts")
+        offenders = []
+        for path in targets:
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            txt = path.read_text(encoding="utf-8", errors="ignore")
+            in_dep_map = False
+            for idx, line in enumerate(txt.splitlines(), 1):
+                if path.name == "ai_agent.py":
+                    if "DEPRECATED_GEMINI_MODEL_MAP" in line:
+                        in_dep_map = True
+                        continue
+                    if in_dep_map:
+                        if line.strip() == "}":
+                            in_dep_map = False
+                        continue
+                if any(tok in line for tok in legacy_tokens):
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{idx}: {line.strip()}")
+        self.assertEqual(offenders, [], f"Modèles Gemini obsolètes détectés :\n" + "\n".join(offenders))
 
 
 if __name__ == "__main__":

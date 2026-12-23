@@ -45,10 +45,11 @@ sudo pacman -Syu --noconfirm --needed \
     pipewire wireplumber pipewire-pulse pipewire-alsa playerctl \
     brightnessctl power-profiles-daemon networkmanager bluez bluez-utils \
     keepassxc rclone greetd neovim ripgrep fd discord \
-    python python-gobject python-cairo python-cryptography python-beautifulsoup4 \
+    python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip \
+    webp-pixbuf-loader swaybg \
     gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 \
     gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-    mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono
+    mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono ttf-dejavu
 
 echo "[3/6] Activation des services système + droits sudo Agent IA Project_K..."
 sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
@@ -66,7 +67,7 @@ if ! command -v zen-browser >/dev/null 2>&1; then
     yay -S --noconfirm --needed zen-browser-bin || true
 fi
 
-echo "[5/6] Compilation des binaires natifs C / Rust (pk-sysinfo, pk-wall, pkctl-fast)..."
+echo "[5/6] Compilation des binaires natifs C / Rust (pk-sysinfo, pk-wall, pk-fx, pk-walld, pkctl-fast)..."
 bash "$REPO_ROOT/native/build.sh"
 
 echo "[6/6] Déploiement Project_K (mode=${PK_MODE})..."
