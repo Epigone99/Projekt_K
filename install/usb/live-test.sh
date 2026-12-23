@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # ══════════════════════════════════════════════════════════════════════
-# PROJECT_K — ASSISTANT INTERACTIF DE DÉMARRAGE LIVE USB
+# PROJECT_K — DÉMARRAGE DIRECT LIVE USB
 # Lancé automatiquement au démarrage de la clé USB (via `script=...`)
 # ou manuellement avec : bash /run/archiso/bootmnt/LANCER_PROJECT_K.sh
+# Démarre directement en AZERTY (fr) + mode NORMAL (ou `--server`).
+# L'assistant Wi-Fi ne s'affiche que si la machine est hors-ligne.
 # Tout tourne 100 % en RAM : aucun disque interne n'est jamais modifié.
 # ══════════════════════════════════════════════════════════════════════
 set -uo pipefail
 
-if [[ "${1:-}" == "--self-test" ]]; then
-    echo "LIVE-TEST SELF-TEST OK"
-    exit 0
-fi
+PK_EDITION="${PK_EDITION:-normal}"
+for _arg in "$@"; do
+    case "$_arg" in
+        --self-test)
+            echo "LIVE-TEST SELF-TEST OK"
+            exit 0
+            ;;
+        --server)
+            PK_EDITION="server"
+            ;;
+    esac
+done
 
 if [[ "$(id -u)" != "0" ]]; then
     echo "Erreur : cet assistant doit tourner en root dans le Live USB." >&2
@@ -64,86 +74,27 @@ if [[ -z "$SRC" || ! -f "$SRC/install.sh" ]]; then
     exit 1
 fi
 PK_USER="pk"
-HYPR_KB="fr"
+HYPR_KB="${PK_KB:-fr}"
+INSTALL_EXTRA_APPS="${PK_EXTRA_APPS:-1}"
+
+loadkeys "$HYPR_KB" 2>/dev/null || true
 
 banner() {
     clear || true
     cat <<'EOF'
 ╔══════════════════════════════════════════════════════════════════════╗
-║                 PROJECT_K // ASSISTANT LIVE USB                      ║
+║                 PROJECT_K // DÉMARRAGE DIRECT LIVE USB               ║
 ║       Mode Test 100 % en RAM — Ton disque dur reste intact           ║
 ╚══════════════════════════════════════════════════════════════════════╝
 EOF
     echo ""
 }
 
-# ─── ÉTAPE 1 : CLAVIER ────────────────────────────────────────────────
 banner
-echo "ÉTAPE 1/4 — Quelle est la disposition de ton clavier ?"
+echo "Clavier : AZERTY (${HYPR_KB}) · Mode : ${PK_EDITION^^} · 100 % en RAM (disque intact)"
 echo ""
-echo "  [1] Français — AZERTY (France)          [défaut : appuie sur Entrée]"
-echo "  [2] Anglais  — QWERTY (US / International)"
-echo "  [3] Français — AZERTY (Belgique)"
-echo "  [4] Français — QWERTZ (Suisse)"
-echo ""
-printf "Ton choix [1-4] : "
-read -r kb_choice || kb_choice="1"
-case "${kb_choice:-1}" in
-    2|é|us|US|qwerty)
-        loadkeys us 2>/dev/null || true
-        HYPR_KB="us"
-        echo "  -> Clavier configuré en : QWERTY (US)"
-        ;;
-    3|\"|be|BE)
-        loadkeys be-latin1 2>/dev/null || true
-        HYPR_KB="be"
-        echo "  -> Clavier configuré en : AZERTY (Belgique)"
-        ;;
-    4|\'|ch|CH)
-        loadkeys fr_CH-latin1 2>/dev/null || true
-        HYPR_KB="ch"
-        echo "  -> Clavier configuré en : QWERTZ (Suisse)"
-        ;;
-    *)
-        loadkeys fr 2>/dev/null || true
-        HYPR_KB="fr"
-        echo "  -> Clavier configuré en : AZERTY (France)"
-        ;;
-esac
-sleep 0.6
 
-# Test rapide facultatif de saisie clavier
-echo ""
-printf "Tu peux taper un mot ici pour vérifier ton clavier (ou Entrée pour continuer) : "
-read -r _test_kb || true
-
-# ─── ÉTAPE 2 : MODE D'UTILISATION ─────────────────────────────────────
-banner
-echo "ÉTAPE 2/4 — Comment veux-tu démarrer Project_K ?"
-echo ""
-echo "  [1] NORMAL (Bureau graphique Hyprland + applications)  [défaut]"
-echo "  [2] SERVEUR (Mode console TTY uniquement, sans bureau)"
-echo "  [3] Quitter l'assistant vers le terminal Arch Linux brut"
-echo ""
-printf "Ton choix [1-3] : "
-read -r mode_choice || mode_choice="1"
-PK_EDITION="normal"
-case "${mode_choice:-1}" in
-    2|é|server|serveur|tty)
-        PK_EDITION="server"
-        ;;
-    3|\"|q|quit|exit)
-        echo ""
-        echo "Assistant quitté. Tu peux le relancer à tout moment avec :"
-        echo "  bash /run/archiso/bootmnt/lancer.sh"
-        exit 0
-        ;;
-    *)
-        PK_EDITION="normal"
-        ;;
-esac
-
-# ─── ÉTAPE 3 : CONNEXION INTERNET ASSISTÉE ────────────────────────────
+# ─── VÉRIFICATION RÉSEAU (assistant Wi-Fi uniquement si hors-ligne) ───
 check_net() {
     ping -c1 -W3 archlinux.org >/dev/null 2>&1 || ping -c1 -W3 1.1.1.1 >/dev/null 2>&1
 }
@@ -235,11 +186,9 @@ connect_wifi_wizard() {
     sleep 4
 }
 
-banner
-echo "ÉTAPE 3/4 — Vérification de la connexion Internet..."
 while ! check_net; do
     echo ""
-    echo "Pas encore d'accès Internet détecté."
+    echo "Pas d'accès Internet détecté (requis pour télécharger les paquets Live)."
     echo "  [1] Se connecter en Wi-Fi (assistant guidé)    [défaut]"
     echo "  [2] J'ai branché un câble / partage USB, réessayer"
     echo "  [3] Quitter vers le terminal"
@@ -252,18 +201,6 @@ while ! check_net; do
     esac
 done
 echo "  -> Connexion Internet active !"
-
-# ─── ÉTAPE 4 : OPTIONS APPLICATIONS ───────────────────────────────────
-INSTALL_EXTRA_APPS=1
-if [[ "$PK_EDITION" == "normal" ]]; then
-    echo ""
-    echo "ÉTAPE 4/4 — Applications supplémentaires en Live :"
-    printf "Installer aussi Zen Browser et Discord en RAM (~150 Mo) ? [O/n] : "
-    read -r extra_ans || extra_ans="O"
-    if [[ "${extra_ans,,}" == "n" || "${extra_ans,,}" == "non" ]]; then
-        INSTALL_EXTRA_APPS=0
-    fi
-fi
 
 # ─── INSTALLATION EN RAM & DÉMARRAGE ──────────────────────────────────
 echo ""
