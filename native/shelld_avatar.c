@@ -420,10 +420,7 @@ static void on_menu_voice(GtkMenuItem *it, gpointer data) { (void)it; (void)data
 static void on_menu_open(GtkMenuItem *it, gpointer data) { (void)it; (void)data; (void)focus_or_launch_agent("toggle"); }
 static void on_menu_3d(GtkMenuItem *it, gpointer data) {
     (void)it; (void)data;
-    char pkctl[512];
-    shelld_resolve_pkctl(pkctl, sizeof(pkctl));
-    char *argv[] = {pkctl, "spatial3d", NULL};
-    shelld_spawn_detached(argv);
+    shelld_spawn_pkctl("spatial3d");
 }
 static void on_menu_reset(GtkMenuItem *it, gpointer data) { (void)it; (void)data; reset_avatar_position(); }
 static void on_menu_hide(GtkMenuItem *it, gpointer data) { (void)it; (void)data; shelld_avatar_set_masked(TRUE); }

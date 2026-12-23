@@ -3361,6 +3361,28 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                 self.assertEqual(cim.getpixel((cim.width - 1, cim.height - 1))[3], 0, f"{cp.name} coin bas-droit non transparent")
                 self.assertEqual(cim.getpixel((cim.width // 2, cim.height // 2))[3], 255, f"{cp.name} centre doit rester opaque")
 
+        # 8. Lanceurs pk-shelld durcis + pkctl exécutable + build natif VM
+        pkctl_path = REPO_ROOT / "pkctl"
+        self.assertTrue(pkctl_path.is_file() and os.access(pkctl_path, os.X_OK))
+        scommon_txt = (REPO_ROOT / "native" / "shelld_common.c").read_text(encoding="utf-8")
+        self.assertIn("shelld_spawn_pkctl", scommon_txt)
+        self.assertIn("shelld_resolve_subcmd_script", scommon_txt)
+        for fallback in (
+            "pk-settings.py",
+            "pk-audio.py",
+            "pk_clock.py",
+            "pk_perf.py",
+            "pk-net.py",
+            "pk-power.py",
+            "pk-spatial3d.py",
+        ):
+            self.assertIn(fallback, scommon_txt)
+        self.assertIn("shelld_spawn_pkctl", (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8"))
+        self.assertIn("shelld_spawn_pkctl", (REPO_ROOT / "native" / "shelld_avatar.c").read_text(encoding="utf-8"))
+        run_vm_sh = REPO_ROOT / "tests" / "vm" / "run_vm_tests.sh"
+        self.assertEqual(subprocess.run(["bash", "-n", str(run_vm_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertIn("native/build.sh", run_vm_sh.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

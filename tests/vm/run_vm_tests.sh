@@ -251,13 +251,15 @@ fi
 
 # ─── Copie du dépôt + exécution ────────────────────────────────────────
 say "Copie du dépôt"
-tar -C "$REPO" --exclude='.git' --exclude='__pycache__' --exclude='tests/vm/reports' --exclude='refs' -czf - . \
+tar -C "$REPO" --exclude='.git' --exclude='.agents' --exclude='.super_swarm' --exclude='native/bin' --exclude='__pycache__' --exclude='tests/vm/reports' --exclude='refs' -czf - . \
     | ssh "${SSH_OPTS[@]}" ${VM_USER}@127.0.0.1 'rm -rf ~/Project_k && mkdir -p ~/Project_k && tar -xzf - -C ~/Project_k'
 
 if [[ "$DESKTOP" == 1 ]]; then
     say "Installation Project_K (--full) et lancement automatique de Hyprland sur tty1…"
     ssh "${SSH_OPTS[@]}" ${VM_USER}@127.0.0.1 '
-        cd ~/Project_k && ./install.sh --full
+        cd ~/Project_k
+        [[ -f ./native/build.sh ]] && bash ./native/build.sh || true
+        ./install.sh --full
         sync
         cat > ~/.bash_profile <<'\''EOF'\''
 [[ -f ~/.bashrc ]] && . ~/.bashrc
@@ -287,6 +289,7 @@ EOF
         grep -v "\.bashrc" ~/.bash_profile > ~/.zprofile
         pkill -u "$USER" -x start-hyprland 2>/dev/null || true
         pkill -u "$USER" -x Hyprland 2>/dev/null || true
+        pkill -u "$USER" -x pk-shelld 2>/dev/null || true
         pkill -u "$USER" -f "/[p]k-bar\.py|/[p]k-notify\.py|/[p]k-wall\.py|/[p]k-welcome\.py" 2>/dev/null || true
         sync
         sudo systemctl restart getty@tty1

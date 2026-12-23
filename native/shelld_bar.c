@@ -1140,10 +1140,7 @@ static gboolean on_bar_tick(gpointer data) {
 }
 
 static void spawn_pkctl_cmd(const char *subcmd) {
-    char pkctl[512];
-    shelld_resolve_pkctl(pkctl, sizeof(pkctl));
-    char *argv[] = {pkctl, (char *)subcmd, NULL};
-    shelld_spawn_detached(argv);
+    shelld_spawn_pkctl(subcmd);
 }
 
 static void on_click_3d(GtkButton *b, gpointer d) { (void)b; (void)d; spawn_pkctl_cmd("spatial3d"); }

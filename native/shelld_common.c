@@ -139,21 +139,94 @@ void shelld_resolve_project_root(char *out, size_t cap) {
 void shelld_resolve_pkctl(char *out, size_t cap) {
     char root[512];
     shelld_resolve_project_root(root, sizeof(root));
-    char cand[600];
-    snprintf(cand, sizeof(cand), "%s/pkctl", root);
-    if (access(cand, X_OK) == 0) {
-        snprintf(out, cap, "%s", cand);
-        return;
-    }
     const char *home = getenv("HOME");
+    char cands[3][600];
+    int n_cands = 0;
+    snprintf(cands[n_cands++], sizeof(cands[0]), "%s/pkctl", root);
     if (home && *home) {
-        snprintf(cand, sizeof(cand), "%s/.local/bin/pkctl", home);
-        if (access(cand, X_OK) == 0) {
-            snprintf(out, cap, "%s", cand);
+        snprintf(cands[n_cands++], sizeof(cands[0]), "%s/.local/bin/pkctl", home);
+    }
+    snprintf(cands[n_cands++], sizeof(cands[0]), "/usr/local/bin/pkctl");
+
+    for (int i = 0; i < n_cands; i++) {
+        if (access(cands[i], X_OK) == 0) {
+            snprintf(out, cap, "%s", cands[i]);
+            return;
+        }
+    }
+    for (int i = 0; i < n_cands; i++) {
+        if (access(cands[i], R_OK) == 0) {
+            snprintf(out, cap, "%s", cands[i]);
             return;
         }
     }
     snprintf(out, cap, "pkctl");
+}
+
+const char *shelld_subcmd_relpath(const char *subcmd) {
+    if (!subcmd || !*subcmd) return NULL;
+    if (strcmp(subcmd, "settings") == 0)  return "overlay-os/settings/pk-settings.py";
+    if (strcmp(subcmd, "audio") == 0)     return "overlay-os/audio/pk-audio.py";
+    if (strcmp(subcmd, "clock") == 0)     return "app/pk_clock.py";
+    if (strcmp(subcmd, "perf") == 0)      return "app/pk_perf.py";
+    if (strcmp(subcmd, "net") == 0)       return "overlay-os/net/pk-net.py";
+    if (strcmp(subcmd, "power") == 0)     return "overlay-os/power/pk-power.py";
+    if (strcmp(subcmd, "spatial3d") == 0) return "overlay-os/spatial/pk-spatial3d.py";
+    if (strcmp(subcmd, "app") == 0)       return "app/main.py";
+    if (strcmp(subcmd, "store") == 0)     return "app/pk_store.py";
+    if (strcmp(subcmd, "agent") == 0)     return "app/pk_agent.py";
+    if (strcmp(subcmd, "vault") == 0)     return "app/pk_vault.py";
+    return NULL;
+}
+
+int shelld_resolve_subcmd_script(const char *subcmd, char *out, size_t cap) {
+    if (!out || cap < 2) return 0;
+    out[0] = '\0';
+    const char *rel = shelld_subcmd_relpath(subcmd);
+    if (!rel) return 0;
+
+    char root[512];
+    char cand[640];
+    shelld_resolve_project_root(root, sizeof(root));
+    snprintf(cand, sizeof(cand), "%s/%s", root, rel);
+    if (access(cand, R_OK) == 0) {
+        snprintf(out, cap, "%s", cand);
+        return 1;
+    }
+
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(cand, sizeof(cand), "%s/.config/project_k/%s", home, rel);
+        if (access(cand, R_OK) == 0) {
+            snprintf(out, cap, "%s", cand);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void shelld_spawn_pkctl(const char *subcmd) {
+    if (!subcmd || !*subcmd) return;
+    char pkctl[600];
+    shelld_resolve_pkctl(pkctl, sizeof(pkctl));
+    if (pkctl[0] == '/' && access(pkctl, X_OK) == 0) {
+        char *argv[] = {pkctl, (char *)subcmd, NULL};
+        shelld_spawn_detached(argv);
+        return;
+    }
+    if (pkctl[0] == '/' && access(pkctl, R_OK) == 0) {
+        char *argv[] = {"python3", pkctl, (char *)subcmd, NULL};
+        shelld_spawn_detached(argv);
+        return;
+    }
+    char script[640];
+    if (shelld_resolve_subcmd_script(subcmd, script, sizeof(script))) {
+        char *argv[] = {"python3", script, NULL};
+        shelld_spawn_detached(argv);
+        return;
+    }
+    char *argv[] = {"pkctl", (char *)subcmd, NULL};
+    shelld_spawn_detached(argv);
 }
 
 void shelld_spawn_detached(char *const argv[]) {
@@ -170,7 +243,10 @@ void shelld_spawn_detached(char *const argv[]) {
         NULL,
         &err
     );
-    if (err) g_error_free(err);
+    if (err) {
+        fprintf(stderr, "[pk-shelld] spawn failed (%s): %s\n", argv[0], err->message ? err->message : "unknown");
+        g_error_free(err);
+    }
 }
 
 int shelld_setup_unix_server(const char *env_override, const char *filename, char *out_path, size_t out_cap) {
@@ -953,5 +1029,20 @@ int shelld_common_self_test(void) {
     if (strcmp(s, "Bonjour \"K\"") != 0) return 5;
     char esc[64];
     if (!shelld_json_escape("a\"b\nc", esc, sizeof(esc)) || strcmp(esc, "a\\\"b\\nc") != 0) return 6;
+    const char *p_set = shelld_subcmd_relpath("settings");
+    const char *p_aud = shelld_subcmd_relpath("audio");
+    const char *p_clk = shelld_subcmd_relpath("clock");
+    const char *p_prf = shelld_subcmd_relpath("perf");
+    const char *p_net = shelld_subcmd_relpath("net");
+    const char *p_pwr = shelld_subcmd_relpath("power");
+    const char *p_s3d = shelld_subcmd_relpath("spatial3d");
+    if (!p_set || strcmp(p_set, "overlay-os/settings/pk-settings.py") != 0 ||
+        !p_aud || strcmp(p_aud, "overlay-os/audio/pk-audio.py") != 0 ||
+        !p_clk || strcmp(p_clk, "app/pk_clock.py") != 0 ||
+        !p_prf || strcmp(p_prf, "app/pk_perf.py") != 0 ||
+        !p_net || strcmp(p_net, "overlay-os/net/pk-net.py") != 0 ||
+        !p_pwr || strcmp(p_pwr, "overlay-os/power/pk-power.py") != 0 ||
+        !p_s3d || strcmp(p_s3d, "overlay-os/spatial/pk-spatial3d.py") != 0 ||
+        shelld_subcmd_relpath("inexistant") != NULL) return 7;
     return 0;
 }
