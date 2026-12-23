@@ -1092,7 +1092,7 @@ class StoreWindow(BaseMinimalViewerWindow):
         self.entry_q.connect("activate", lambda *_: self._run_search(self.entry_q.get_text()))
         top_row.pack_start(self.entry_q, True, True, 0)
 
-        btn_ask = Gtk.Button(label="✨ Trouver & Analyser")
+        btn_ask = Gtk.Button(label="◈ Trouver & Analyser")
         btn_ask.get_style_context().add_class("pk-tag-active")
         btn_ask.connect("clicked", lambda *_: self._run_search(self.entry_q.get_text()))
         top_row.pack_start(btn_ask, False, False, 0)

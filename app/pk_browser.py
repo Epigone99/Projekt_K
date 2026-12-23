@@ -284,7 +284,7 @@ class BrowserWindow(BaseMinimalViewerWindow):
         self.btn_bookmark.connect("clicked", lambda *_: self._toggle_bookmark())
         nav_row.pack_end(self.btn_bookmark, False, False, 0)
 
-        btn_pin_cur = Gtk.Button(label="📌")
+        btn_pin_cur = Gtk.Button(label="◆")
         btn_pin_cur.get_style_context().add_class("pk-ghost")
         btn_pin_cur.set_tooltip_text("Épingler / Désépingler l'onglet actif")
         btn_pin_cur.connect("clicked", lambda *_: self._toggle_pin_tab(self.notebook.get_current_page()))
@@ -357,7 +357,7 @@ class BrowserWindow(BaseMinimalViewerWindow):
         btn_hist.connect("clicked", lambda *_: self.toggle_drawer())
         util_row.pack_start(btn_hist, False, False, 0)
 
-        self.btn_shield = Gtk.Button(label="🛡" if self._adblock_enabled else "○")
+        self.btn_shield = Gtk.Button(label="◈" if self._adblock_enabled else "○")
         self.btn_shield.get_style_context().add_class("pk-tag-active" if self._adblock_enabled else "pk-ghost")
         self.btn_shield.set_tooltip_text("Bloqueur de pubs & trackers")
         self.btn_shield.connect("clicked", lambda *_: self._toggle_adblock())
@@ -628,7 +628,7 @@ class BrowserWindow(BaseMinimalViewerWindow):
         self.lbl_essentials.show()
         for i, tab in pinned_tabs:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-            btn = Gtk.Button(label=f"📌 {(tab['title'] or 'épinglé')[:18]}")
+            btn = Gtk.Button(label=f"◆ {(tab['title'] or 'épinglé')[:18]}")
             btn.get_style_context().add_class(
                 "pk-zen-tab-active" if i == self.notebook.get_current_page() else "pk-zen-tab"
             )
@@ -927,7 +927,7 @@ class BrowserWindow(BaseMinimalViewerWindow):
 
     def _toggle_adblock(self) -> None:
         self._adblock_enabled = not self._adblock_enabled
-        self.btn_shield.set_label("🛡" if self._adblock_enabled else "○")
+        self.btn_shield.set_label("◈" if self._adblock_enabled else "○")
         ctx = self.btn_shield.get_style_context()
         ctx.remove_class("pk-tag-active" if not self._adblock_enabled else "pk-ghost")
         ctx.add_class("pk-tag-active" if self._adblock_enabled else "pk-ghost")

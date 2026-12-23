@@ -401,11 +401,99 @@ def set_brightness(delta_pct: int, absolute: bool = False) -> bool:
     return True
 
 
+_PORT_LABEL_FR: Dict[str, str] = {
+    "Speakers": "Haut-parleurs",
+    "Headphones": "Casque / Écouteurs",
+    "Line Out": "Sortie ligne",
+    "Line In": "Entrée ligne",
+    "Internal Microphone": "Micro interne",
+    "Headset Microphone": "Micro-casque",
+    "Microphone": "Microphone",
+    "HDMI / DisplayPort": "HDMI / DisplayPort",
+}
+
+
+def _parse_pactl_devices(text: str, default_name: str, skip_monitors: bool = False) -> List[Dict[str, Any]]:
+    """Parse `pactl list sinks/sources` en exposant aussi chaque port (Haut-parleurs / Casque / Micro)."""
+    blocks = re.split(r"(?m)^(?:Sink|Source)\s+#(\d+)\s*$", text or "")
+    phys: List[Dict[str, Any]] = []
+    monitors: List[Dict[str, Any]] = []
+    i = 1
+    while i + 1 < len(blocks):
+        num_id = blocks[i].strip()
+        body = blocks[i + 1]
+        i += 2
+        m_name = re.search(r"(?m)^\s*Name:\s*(.+)$", body)
+        if not m_name:
+            continue
+        name = m_name.group(1).strip()
+        m_desc = re.search(r"(?m)^\s*Description:\s*(.+)$", body)
+        desc = m_desc.group(1).strip() if m_desc else name.replace("alsa_output.", "").replace("alsa_input.", "").replace(".", " ")
+        m_ap = re.search(r"(?m)^\s*Active Port:\s*(.+)$", body)
+        active_port = m_ap.group(1).strip() if m_ap else ""
+
+        ports: List[Tuple[str, str, bool]] = []
+        in_ports = False
+        for ln in body.splitlines():
+            stripped = ln.strip()
+            if stripped == "Ports:":
+                in_ports = True
+                continue
+            if in_ports:
+                if not ln.startswith("\t\t") and not ln.startswith("                "):
+                    break
+                mp = re.match(r"^([^:\s]+):\s*(.+?)\s*\((.*)\)\s*$", stripped)
+                if mp:
+                    pid, pdesc, pmeta = mp.group(1).strip(), mp.group(2).strip(), mp.group(3).lower()
+                    avail = "not available" not in pmeta
+                    pdesc_fr = _PORT_LABEL_FR.get(pdesc, pdesc)
+                    ports.append((pid, pdesc_fr, avail))
+
+        is_mon = ".monitor" in name
+        target = monitors if (skip_monitors and is_mon) else phys
+        short_desc = desc.replace("Built-in Audio Analog Stereo", "Audio interne").strip() or desc
+
+        if len(ports) >= 2:
+            for pid, pdesc_fr, avail in ports:
+                suf = "" if avail else " (débranché)"
+                target.append(
+                    {
+                        "id": f"{name}::{pid}",
+                        "device": name,
+                        "port": pid,
+                        "num_id": num_id,
+                        "label": f"{pdesc_fr} — {short_desc}{suf}"[:56],
+                        "available": avail,
+                        "active": (name == default_name and pid == active_port),
+                    }
+                )
+        else:
+            port_id = ports[0][0] if ports else ""
+            lbl = f"{ports[0][1]} — {short_desc}" if ports else short_desc
+            target.append(
+                {
+                    "id": name,
+                    "device": name,
+                    "port": port_id,
+                    "num_id": num_id,
+                    "label": lbl[:56],
+                    "available": ports[0][2] if ports else True,
+                    "active": name == default_name,
+                }
+            )
+    return phys if phys else monitors
+
+
 def list_audio_sinks() -> List[Dict[str, Any]]:
-    """Liste les périphériques de sortie audio (PulseAudio/PipeWire)."""
+    """Liste les périphériques et ports de sortie audio (Haut-parleurs, Casque, HDMI, Bluetooth)."""
     if shutil.which("pactl"):
         rc, default_out = _run_cmd(["pactl", "get-default-sink"])
         default_name = default_out.strip() if rc == 0 else ""
+        rc_full, full_out = _run_cmd(["pactl", "list", "sinks"])
+        if rc_full == 0 and full_out:
+            parsed = _parse_pactl_devices(full_out, default_name, skip_monitors=False)
+            if parsed:
+                return parsed
         rc2, out = _run_cmd(["pactl", "list", "short", "sinks"])
         if rc2 == 0 and out:
             sinks: List[Dict[str, Any]] = []
@@ -416,6 +504,8 @@ def list_audio_sinks() -> List[Dict[str, Any]]:
                     sinks.append(
                         {
                             "id": name,
+                            "device": name,
+                            "port": "",
                             "num_id": sid,
                             "label": name.replace("alsa_output.", "").replace(".", " ")[:44],
                             "active": name == default_name,
@@ -426,11 +516,27 @@ def list_audio_sinks() -> List[Dict[str, Any]]:
 
 
 def set_default_audio_sink(sink_id: str) -> Tuple[bool, str]:
+    dev, port = (sink_id.split("::", 1) + [""])[:2]
+    dev = dev.strip()
+    port = port.strip()
     if shutil.which("pactl"):
-        rc, out = _run_cmd(["pactl", "set-default-sink", sink_id])
-        return rc == 0, ("Sortie audio activée" if rc == 0 else (out or "échec"))
+        rc, out = _run_cmd(["pactl", "set-default-sink", dev])
+        ok = rc == 0
+        if port:
+            rc_p, out_p = _run_cmd(["pactl", "set-sink-port", dev, port])
+            ok = ok and (rc_p == 0)
+            if rc_p != 0 and not out:
+                out = out_p
+        if ok:
+            rc_si, si_out = _run_cmd(["pactl", "list", "short", "sink-inputs"])
+            if rc_si == 0 and si_out:
+                for line in si_out.splitlines():
+                    sid = line.split("\t", 1)[0].strip()
+                    if sid.isdigit():
+                        _run_cmd(["pactl", "move-sink-input", sid, dev])
+        return ok, ("Sortie audio activée" if ok else (out or "échec"))
     if shutil.which("wpctl"):
-        rc, out = _run_cmd(["wpctl", "set-default", sink_id])
+        rc, out = _run_cmd(["wpctl", "set-default", dev])
         return rc == 0, ("Sortie audio activée" if rc == 0 else (out or "échec"))
     return False, "pactl/wpctl absent"
 
@@ -488,10 +594,15 @@ def test_audio_output() -> Tuple[bool, str]:
 
 
 def list_audio_sources() -> List[Dict[str, Any]]:
-    """Liste les périphériques d'entrée microphone (PulseAudio/PipeWire)."""
+    """Liste les périphériques et ports d'entrée microphone (PulseAudio/PipeWire)."""
     if shutil.which("pactl"):
         rc, default_out = _run_cmd(["pactl", "get-default-source"])
         default_name = default_out.strip() if rc == 0 else ""
+        rc_full, full_out = _run_cmd(["pactl", "list", "sources"])
+        if rc_full == 0 and full_out:
+            parsed = _parse_pactl_devices(full_out, default_name, skip_monitors=True)
+            if parsed:
+                return parsed
         rc2, out = _run_cmd(["pactl", "list", "short", "sources"])
         if rc2 == 0 and out:
             phys: List[Dict[str, Any]] = []
@@ -502,6 +613,8 @@ def list_audio_sources() -> List[Dict[str, Any]]:
                     sid, name = parts[0].strip(), parts[1].strip()
                     item = {
                         "id": name,
+                        "device": name,
+                        "port": "",
                         "num_id": sid,
                         "label": name.replace("alsa_input.", "").replace(".", " ")[:44],
                         "active": name == default_name,
@@ -515,11 +628,27 @@ def list_audio_sources() -> List[Dict[str, Any]]:
 
 
 def set_default_audio_source(source_id: str) -> Tuple[bool, str]:
+    dev, port = (source_id.split("::", 1) + [""])[:2]
+    dev = dev.strip()
+    port = port.strip()
     if shutil.which("pactl"):
-        rc, out = _run_cmd(["pactl", "set-default-source", source_id])
-        return rc == 0, ("Micro activé" if rc == 0 else (out or "échec"))
+        rc, out = _run_cmd(["pactl", "set-default-source", dev])
+        ok = rc == 0
+        if port:
+            rc_p, out_p = _run_cmd(["pactl", "set-source-port", dev, port])
+            ok = ok and (rc_p == 0)
+            if rc_p != 0 and not out:
+                out = out_p
+        if ok:
+            rc_so, so_out = _run_cmd(["pactl", "list", "short", "source-outputs"])
+            if rc_so == 0 and so_out:
+                for line in so_out.splitlines():
+                    sid = line.split("\t", 1)[0].strip()
+                    if sid.isdigit():
+                        _run_cmd(["pactl", "move-source-output", sid, dev])
+        return ok, ("Micro activé" if ok else (out or "échec"))
     if shutil.which("wpctl"):
-        rc, out = _run_cmd(["wpctl", "set-default", source_id])
+        rc, out = _run_cmd(["wpctl", "set-default", dev])
         return rc == 0, ("Micro activé" if rc == 0 else (out or "échec"))
     return False, "pactl/wpctl absent"
 

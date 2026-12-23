@@ -121,6 +121,65 @@ def _make_icon_label_box(
     return box
 
 
+class _SettingsGearIcon(Gtk.DrawingArea):
+    """Icône engrenage Cairo nette (0 tofu, hérite de la couleur GTK du bouton parent)."""
+
+    def __init__(self, size: int = 16) -> None:
+        super().__init__()
+        self._size = int(size)
+        self.set_size_request(self._size, self._size)
+        self.set_halign(Gtk.Align.CENTER)
+        self.set_valign(Gtk.Align.CENTER)
+        self.connect("draw", self._on_draw)
+
+    def _on_draw(self, w_obj: Gtk.Widget, cr: cairo.Context) -> bool:
+        import math
+
+        w = max(10.0, float(w_obj.get_allocated_width() or self._size))
+        h = max(10.0, float(w_obj.get_allocated_height() or self._size))
+        cx, cy = w * 0.5, h * 0.5
+        try:
+            ctx = w_obj.get_style_context()
+            rgba = ctx.get_color(ctx.get_state())
+            r, g, b, a = float(rgba.red), float(rgba.green), float(rgba.blue), float(rgba.alpha)
+            if a <= 0.01:
+                r, g, b, a = 0.94, 0.95, 0.97, 0.94
+        except Exception:
+            r, g, b, a = 0.94, 0.95, 0.97, 0.94
+
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(min(w, h) / 11.6, min(w, h) / 11.6)
+        cr.set_source_rgba(r, g, b, a)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        n_teeth = 8
+        r_in, r_out = 3.55, 5.15
+        cr.new_path()
+        for i in range(n_teeth):
+            a0 = (i / n_teeth) * math.tau - math.pi / 2.0
+            da = math.tau / n_teeth
+            pts = (
+                (r_in * math.cos(a0 + da * 0.14), r_in * math.sin(a0 + da * 0.14)),
+                (r_out * math.cos(a0 + da * 0.28), r_out * math.sin(a0 + da * 0.28)),
+                (r_out * math.cos(a0 + da * 0.56), r_out * math.sin(a0 + da * 0.56)),
+                (r_in * math.cos(a0 + da * 0.70), r_in * math.sin(a0 + da * 0.70)),
+            )
+            for j, (px, py) in enumerate(pts):
+                if i == 0 and j == 0:
+                    cr.move_to(px, py)
+                else:
+                    cr.line_to(px, py)
+        cr.close_path()
+        cr.set_line_width(1.3)
+        cr.stroke()
+        cr.new_sub_path()
+        cr.arc(0.0, 0.0, 1.8, 0.0, math.tau)
+        cr.stroke()
+        cr.restore()
+        return False
+
+
 class ProjectKWindow(Gtk.Window):
     MODE_SHORT = {
         "local": "LOCAL",
@@ -333,13 +392,15 @@ class ProjectKWindow(Gtk.Window):
         self.lbl_status.get_style_context().add_class("pk-muted")
         self.win_controls_box.pack_start(self.lbl_status, False, False, 0)
 
-        btn_settings = Gtk.Button(label="⚙")
-        btn_settings.set_tooltip_text("Paramètres (Ctrl+,)")
-        btn_settings.set_valign(Gtk.Align.CENTER)
-        btn_settings.set_can_focus(False)
-        btn_settings.get_style_context().add_class("pk-win-btn")
-        btn_settings.connect("clicked", lambda *_: self.toggle_settings())
-        self.win_controls_box.pack_start(btn_settings, False, False, 2)
+        self._ico_settings = _SettingsGearIcon(size=16)
+        self.btn_settings = Gtk.Button()
+        self.btn_settings.add(self._ico_settings)
+        self.btn_settings.set_tooltip_text("Paramètres (Ctrl+,)")
+        self.btn_settings.set_valign(Gtk.Align.CENTER)
+        self.btn_settings.set_can_focus(False)
+        self.btn_settings.get_style_context().add_class("pk-win-btn")
+        self.btn_settings.connect("clicked", lambda *_: self.toggle_settings())
+        self.win_controls_box.pack_start(self.btn_settings, False, False, 2)
 
         self.btn_minimize = Gtk.Button(label="−")
         self.btn_minimize.set_tooltip_text("Réduire")

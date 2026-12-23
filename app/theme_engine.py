@@ -546,9 +546,9 @@ class ThemeEngine:
             box-shadow: none;
             text-shadow: none;
             padding: 0px;
-            min-width: 22px;
-            min-height: 20px;
-            font-size: 11px;
+            min-width: 26px;
+            min-height: 24px;
+            font-size: 13.5px;
         }}
         button.pk-win-btn:hover {{
             color: {c['accent']};

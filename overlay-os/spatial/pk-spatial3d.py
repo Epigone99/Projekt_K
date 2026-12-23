@@ -1600,21 +1600,24 @@ class SpatialRoomWindow(Gtk.Window):
         bg_r, bg_g, bg_b = tc.get("bg_rgb", [8, 10, 14])
         css = f"""
         .sb-bar, .sb-panel, .sb-dock {{
-            background-color: rgba({bg_r}, {bg_g}, {bg_b}, 0.80);
-            border: 1px solid alpha({ac}, 0.28);
+            background-color: rgba({bg_r}, {bg_g}, {bg_b}, 0.94);
+            border: 1px solid alpha({ac}, 0.30);
             border-radius: 10px;
-            color: #f3f4f6;
+            color: #f4f4f5;
             font-family: "JetBrains Mono", monospace;
         }}
+        .sb-panel label {{
+            color: #f4f4f5;
+        }}
         .sb-pill {{
-            background-color: rgba({bg_r}, {bg_g}, {bg_b}, 0.62);
-            border: 1px solid alpha({ac}, 0.22);
+            background-color: rgba({bg_r}, {bg_g}, {bg_b}, 0.72);
+            border: 1px solid alpha({ac}, 0.24);
             border-radius: 7px;
-            color: #d4d4d8;
+            color: #e4e4e7;
             font-family: "JetBrains Mono", monospace;
-            font-size: 10px;
+            font-size: 10.5px;
             padding: 3px 9px;
-            min-height: 22px;
+            min-height: 24px;
             background-image: none;
         }}
         .sb-pill:hover {{
@@ -1622,12 +1625,12 @@ class SpatialRoomWindow(Gtk.Window):
             color: #ffffff;
         }}
         .sb-pill-active {{
-            background-color: alpha({ac}, 0.20);
+            background-color: alpha({ac}, 0.24);
             border: 1px solid {ac};
             border-radius: 7px;
             color: #ffffff;
             font-family: "JetBrains Mono", monospace;
-            font-size: 10px;
+            font-size: 10.5px;
             font-weight: bold;
             padding: 3px 9px;
             min-height: 22px;
@@ -1650,18 +1653,23 @@ class SpatialRoomWindow(Gtk.Window):
             border-color: {ac};
             background-color: alpha({ac}, 0.22);
         }}
-        .sb-entry, .sb-textview, .sb-textview text {{
-            background-color: rgba(4, 6, 10, 0.78);
-            color: #f4f4f5;
-            border: 1px solid alpha({ac}, 0.28);
+        .sb-entry, .sb-textview, .sb-textview text, .sb-textview:disabled text {{
+            background-color: rgba(8, 10, 14, 0.96);
+            color: #f8fafc;
+            caret-color: {ac};
+            border: 1px solid alpha({ac}, 0.34);
             border-radius: 6px;
             font-family: "JetBrains Mono", monospace;
-            font-size: 10.5px;
-            padding: 4px 7px;
+            font-size: 11.5px;
+            padding: 5px 8px;
+        }}
+        .sb-entry selection, .sb-textview text selection {{
+            background-color: {ac};
+            color: #090a0e;
         }}
         .sb-accent {{ color: {ac}; font-weight: bold; font-size: 10.5px; }}
-        .sb-muted {{ color: #9ca3af; font-size: 9.5px; }}
-        .sb-title {{ color: #f8fafc; font-weight: bold; font-size: 11.5px; }}
+        .sb-muted, .sb-panel label.sb-muted {{ color: #cbd5e1; font-size: 10.5px; }}
+        .sb-title, .sb-panel label.sb-title {{ color: #f8fafc; font-weight: bold; font-size: 12px; }}
         """
         self._css_provider.load_from_data(css.encode("utf-8"))
         scr = Gdk.Screen.get_default()
@@ -1725,7 +1733,7 @@ class SpatialRoomWindow(Gtk.Window):
         self._btn_merge_mode.connect("clicked", lambda *_: self._set_tool_mode("select" if self._tool_mode == "merge" else "merge"))
         bar.pack_end(self._btn_merge_mode, False, False, 0)
 
-        self._btn_link_mode = Gtk.Button(label="⛓ Lier")
+        self._btn_link_mode = Gtk.Button(label="⇄ Lier")
         self._btn_link_mode.get_style_context().add_class("sb-pill")
         self._btn_link_mode.set_can_focus(False)
         self._btn_link_mode.set_tooltip_text("Mode Lien (L) : glisser ou cliquer deux nœuds pour les relier")
@@ -1904,7 +1912,7 @@ class SpatialRoomWindow(Gtk.Window):
         box.set_halign(Gtk.Align.END)
         box.set_valign(Gtk.Align.CENTER)
         box.set_margin_end(16)
-        box.set_size_request(330, 460)
+        box.set_size_request(360, 500)
         box.set_border_width(10)
         box.get_style_context().add_class("sb-panel")
 
@@ -1926,7 +1934,7 @@ class SpatialRoomWindow(Gtk.Window):
 
         # Réorganisation directe : barre d'actions + changement de branche
         self._insp_tool_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        b_lnk = Gtk.Button(label="⛓ Lier")
+        b_lnk = Gtk.Button(label="⇄ Lier")
         b_lnk.get_style_context().add_class("sb-pill")
         b_lnk.set_can_focus(False)
         b_lnk.connect("clicked", lambda *_: self._start_tool_from_selected("link"))
@@ -1945,7 +1953,7 @@ class SpatialRoomWindow(Gtk.Window):
         b_rst.connect("clicked", lambda *_: (self.store.reset_custom_positions(), self._reload_graph()))
         self._insp_tool_row.pack_start(b_rst, False, False, 0)
 
-        b_del = Gtk.Button(label="🗑")
+        b_del = Gtk.Button(label="×")
         b_del.get_style_context().add_class("sb-pill")
         b_del.set_can_focus(False)
         b_del.set_tooltip_text("Supprimer ce nœud")
@@ -1977,9 +1985,13 @@ class SpatialRoomWindow(Gtk.Window):
         box.pack_start(lbl_note, False, False, 0)
         sc_txt = Gtk.ScrolledWindow()
         sc_txt.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sc_txt.set_size_request(-1, 108)
+        sc_txt.set_size_request(-1, 130)
         self._insp_text = Gtk.TextView()
         self._insp_text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self._insp_text.set_left_margin(6)
+        self._insp_text.set_right_margin(6)
+        self._insp_text.set_top_margin(6)
+        self._insp_text.set_bottom_margin(6)
         self._insp_text.get_style_context().add_class("sb-textview")
         sc_txt.add(self._insp_text)
         box.pack_start(sc_txt, False, False, 0)
@@ -2585,7 +2597,7 @@ class SpatialRoomWindow(Gtk.Window):
                 ),
             )
             _add_item(f"✎ Modifier « {ntitle[:22]} »", lambda: (self.select_item(hit_id, open_dock=True), self._insp_text.grab_focus()))
-            _add_item("⛓ Lier à un autre nœud", lambda: (self.select_item(hit_id, open_dock=False), self._set_tool_mode("link", source_id=hit_id)))
+            _add_item("⇄ Lier à un autre nœud", lambda: (self.select_item(hit_id, open_dock=False), self._set_tool_mode("link", source_id=hit_id)))
             _add_item("⊕ Fusionner avec un nœud", lambda: (self.select_item(hit_id, open_dock=False), self._set_tool_mode("merge", source_id=hit_id)))
 
             move_root = Gtk.MenuItem(label="↳ Déplacer vers branche")
@@ -2609,7 +2621,7 @@ class SpatialRoomWindow(Gtk.Window):
             menu.append(move_root)
             menu.append(Gtk.SeparatorMenuItem())
             _add_item(
-                "🗑 Supprimer ce nœud",
+                "× Supprimer ce nœud",
                 lambda: (
                     self.store.delete_node(hit_id),
                     self._close_inspector() if self.selected_id == hit_id else None,
@@ -2697,7 +2709,7 @@ class SpatialRoomWindow(Gtk.Window):
             f"« {s_title} » déposé sur « {d_title} » :",
             actions=[
                 (f"⊕ Fusionner dans « {d_title[:16]} »", lambda a=src_id, b=dst_id: self._handle_pair_action(a, b, "merge")),
-                (f"⛓ Relier à « {d_title[:16]} »", lambda a=src_id, b=dst_id: self._handle_pair_action(a, b, "link")),
+                (f"⇄ Relier à « {d_title[:16]} »", lambda a=src_id, b=dst_id: self._handle_pair_action(a, b, "link")),
             ],
         )
 
@@ -3464,9 +3476,9 @@ class SpatialRoomWindow(Gtk.Window):
                 if self._tool_mode == "merge":
                     hint_txt = f"⊕ Fusionner avec « {tn} »"
                 elif self._tool_mode == "link":
-                    hint_txt = f"⛓ Relier à « {tn} »"
+                    hint_txt = f"⇄ Relier à « {tn} »"
                 else:
-                    hint_txt = f"⛓ Relier / ⊕ Fusionner « {tn} »"
+                    hint_txt = f"⇄ Relier / ⊕ Fusionner « {tn} »"
             if tgt_id and tgt_id in proj_cache:
                 pt = proj_cache[tgt_id]
                 cr.arc(pt[0], pt[1], 18.0, 0.0, math.tau)

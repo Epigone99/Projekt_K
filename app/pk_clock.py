@@ -30,7 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.pk_viewer import BaseMinimalViewerWindow  # noqa: E402
-from app.pk_widgets import TacticalCalendar  # noqa: E402
+from app.pk_widgets import CyberSwitch, TacticalCalendar  # noqa: E402
 from app.theme_engine import ThemeEngine, _hex_to_rgb  # noqa: E402
 
 
@@ -55,6 +55,40 @@ def format_duration(seconds: float, show_centis: bool = False) -> str:
     if h > 0:
         return f"{h:02d}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
+
+
+IMPORTANT_CATEGORIES: Tuple[Tuple[str, str, str], ...] = (
+    ("event", "◈", "Événement"),
+    ("birthday", "◎", "Anniversaire"),
+    ("deadline", "◆", "Échéance"),
+    ("bill", "◇", "Facture"),
+    ("health", "✓", "Santé"),
+)
+CATEGORY_META: Dict[str, Tuple[str, str]] = {cid: (glyph, label) for cid, glyph, label in IMPORTANT_CATEGORIES}
+REMIND_CHOICES: Tuple[int, ...] = (-1, 0, 1, 3, 7)
+REMIND_LABELS: Dict[int, str] = {-1: "Aucun", 0: "Jour J", 1: "J-1", 3: "J-3", 7: "J-7"}
+REPEAT_CHOICES: Tuple[Tuple[str, str], ...] = (
+    ("none", "Une fois"),
+    ("monthly", "Mensuel"),
+    ("yearly", "Annuel"),
+)
+
+
+def parse_time_input(raw_t: str) -> Tuple[Optional[str], str]:
+    """Valide une heure optionnelle `HH:MM` (`""` = journée entière)."""
+    clean = (raw_t or "").strip().replace("h", ":").replace("H", ":")
+    if not clean:
+        return "", ""
+    parts = clean.split(":")
+    if len(parts) == 1 and parts[0].isdigit():
+        hh, mm = int(parts[0]), 0
+    elif len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        hh, mm = int(parts[0]), int(parts[1])
+    else:
+        return None, "Heure invalide (ex : 14:30)"
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None, "Heure hors plage (00:00 – 23:59)"
+    return f"{hh:02d}:{mm:02d}", ""
 
 
 class CalendarStore:
@@ -86,9 +120,18 @@ class CalendarStore:
             return str(date_key)
         return None
 
+    @staticmethod
+    def _monthly_key(date_key: str) -> Optional[str]:
+        parts = str(date_key or "").split("-")
+        if len(parts) == 3 and parts[2].isdigit():
+            return f"MONTHLY-{int(parts[2]):02d}"
+        if str(date_key).startswith("MONTHLY-") and len(parts) == 2 and parts[1].isdigit():
+            return f"MONTHLY-{int(parts[1]):02d}"
+        return None
+
     def _day_entries(self, date_key: str) -> List[Tuple[str, int, Dict[str, Any]]]:
         out: List[Tuple[str, int, Dict[str, Any]]] = []
-        if not str(date_key).startswith("ANNUAL-"):
+        if not str(date_key).startswith(("ANNUAL-", "MONTHLY-")):
             for i, rec in enumerate(self.events.get(date_key, [])):
                 if isinstance(rec, dict):
                     out.append((date_key, i, rec))
@@ -97,24 +140,45 @@ class CalendarStore:
             for i, rec in enumerate(self.events.get(akey, [])):
                 if isinstance(rec, dict):
                     out.append((akey, i, rec))
+        mkey = self._monthly_key(date_key)
+        if mkey:
+            for i, rec in enumerate(self.events.get(mkey, [])):
+                if isinstance(rec, dict):
+                    out.append((mkey, i, rec))
         return out
 
     def get_day(self, date_key: str) -> List[Dict[str, Any]]:
-        yr = str(date_key).split("-")[0] if not str(date_key).startswith("ANNUAL-") else ""
+        parts = str(date_key).split("-")
+        yr = parts[0] if (len(parts) == 3 and not str(date_key).startswith(("ANNUAL-", "MONTHLY-"))) else ""
+        ym = f"{parts[0]}-{parts[1]}" if len(parts) == 3 and yr else ""
         res: List[Dict[str, Any]] = []
         for skey, sidx, rec in self._day_entries(date_key):
             item = dict(rec)
             is_yearly = skey.startswith("ANNUAL-") or bool(rec.get("yearly", False))
+            is_monthly = skey.startswith("MONTHLY-") or str(rec.get("repeat", "")) == "monthly"
             item["yearly"] = is_yearly
-            item["important"] = bool(rec.get("important", is_yearly))
+            item["repeat"] = "yearly" if is_yearly else ("monthly" if is_monthly else "none")
+            item["important"] = bool(rec.get("important", is_yearly or is_monthly))
+            item["time_str"] = str(rec.get("time_str") or "")
+            item["notes"] = str(rec.get("notes") or "")
+            item["category"] = str(rec.get("category") or "event")
+            if item["category"] not in CATEGORY_META:
+                item["category"] = "event"
+            try:
+                rem = int(rec.get("remind_days", 1))
+            except (TypeError, ValueError):
+                rem = 1
+            item["remind_days"] = rem if rem in REMIND_CHOICES else 1
             if is_yearly and yr:
-                done_years = list(rec.get("done_years") or [])
-                item["done"] = yr in done_years
+                item["done"] = yr in list(rec.get("done_years") or [])
+            elif is_monthly and ym:
+                item["done"] = ym in list(rec.get("done_months") or [])
             else:
                 item["done"] = bool(rec.get("done", False))
             item["_store_key"] = skey
             item["_store_idx"] = sidx
             res.append(item)
+        res.sort(key=lambda r: (0 if r["time_str"] else 1, r["time_str"], str(r.get("text", "")).lower()))
         return res
 
     def add_event(
@@ -123,33 +187,129 @@ class CalendarStore:
         text: str,
         yearly: bool = False,
         important: bool = False,
+        category: str = "event",
+        remind_days: int = 1,
+        repeat: Optional[str] = None,
+        time_str: str = "",
+        notes: str = "",
     ) -> Dict[str, Any]:
         clean = text.strip()
         if not clean:
             raise ValueError("texte vide")
-        if yearly:
-            akey = self._annual_key(date_key)
-            if not akey:
+        cat = category if category in CATEGORY_META else "event"
+        rem = int(remind_days) if int(remind_days) in REMIND_CHOICES else 1
+        rep = str(repeat).lower() if repeat else ("yearly" if yearly else "none")
+        if rep not in ("none", "monthly", "yearly"):
+            rep = "yearly" if yearly else "none"
+        is_yearly = rep == "yearly"
+        if is_yearly:
+            target_key = self._annual_key(date_key)
+            if not target_key:
                 raise ValueError(f"date invalide : {date_key}")
-            rec: Dict[str, Any] = {
-                "text": clean,
-                "done": False,
-                "yearly": True,
-                "important": bool(important or True),
-                "done_years": [],
-            }
-            self.events.setdefault(akey, []).append(rec)
-            self.save()
-            return rec
-        rec = {
+        elif rep == "monthly":
+            target_key = self._monthly_key(date_key)
+            if not target_key:
+                raise ValueError(f"date invalide : {date_key}")
+        else:
+            target_key = date_key
+        rec: Dict[str, Any] = {
             "text": clean,
             "done": False,
-            "yearly": False,
-            "important": bool(important),
+            "yearly": is_yearly,
+            "repeat": rep,
+            "important": bool(important or is_yearly or rep == "monthly"),
+            "category": cat,
+            "remind_days": rem,
+            "time_str": (time_str or "").strip(),
+            "notes": (notes or "").strip(),
         }
-        self.events.setdefault(date_key, []).append(rec)
+        if is_yearly:
+            rec["done_years"] = []
+        elif rep == "monthly":
+            rec["done_months"] = []
+        self.events.setdefault(target_key, []).append(rec)
         self.save()
         return rec
+
+    def update_important_event(
+        self,
+        store_key: str,
+        store_idx: int,
+        text: Optional[str] = None,
+        category: Optional[str] = None,
+        yearly: Optional[bool] = None,
+        remind_days: Optional[int] = None,
+        date_key: Optional[str] = None,
+        repeat: Optional[str] = None,
+        important: Optional[bool] = None,
+        time_str: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> bool:
+        lst = self.events.get(store_key, [])
+        if not (0 <= store_idx < len(lst)):
+            return False
+        rec = dict(lst[store_idx])
+        if text is not None:
+            clean = text.strip()
+            if not clean:
+                return False
+            rec["text"] = clean
+        if category is not None and category in CATEGORY_META:
+            rec["category"] = category
+        if remind_days is not None and int(remind_days) in REMIND_CHOICES:
+            rec["remind_days"] = int(remind_days)
+        if time_str is not None:
+            rec["time_str"] = time_str.strip()
+        if notes is not None:
+            rec["notes"] = notes.strip()
+        if important is not None:
+            rec["important"] = bool(important)
+
+        cur_rep = str(rec.get("repeat") or ("yearly" if store_key.startswith("ANNUAL-") else ("monthly" if store_key.startswith("MONTHLY-") else "none")))
+        if repeat is not None and repeat in ("none", "monthly", "yearly"):
+            new_rep = repeat
+        elif yearly is not None:
+            new_rep = "yearly" if yearly else ("none" if cur_rep == "yearly" else cur_rep)
+        else:
+            new_rep = cur_rep
+
+        base_date = date_key or store_key
+        if new_rep == "yearly":
+            target_key = self._annual_key(base_date) or self._annual_key(store_key) or store_key
+            rec["yearly"] = True
+            rec["repeat"] = "yearly"
+            rec["important"] = True if important is None else bool(important)
+            rec.setdefault("done_years", [])
+        elif new_rep == "monthly":
+            target_key = self._monthly_key(base_date) or self._monthly_key(store_key) or store_key
+            rec["yearly"] = False
+            rec["repeat"] = "monthly"
+            rec["important"] = True if important is None else bool(important)
+            rec.setdefault("done_months", [])
+        else:
+            rec["yearly"] = False
+            rec["repeat"] = "none"
+            if date_key and not date_key.startswith(("ANNUAL-", "MONTHLY-")):
+                target_key = date_key
+            elif store_key.startswith("ANNUAL-"):
+                p = store_key.split("-")
+                target_key = f"{datetime.now().year:04d}-{p[1]}-{p[2]}" if len(p) == 3 else store_key
+            elif store_key.startswith("MONTHLY-"):
+                p = store_key.split("-")
+                now = datetime.now()
+                target_key = f"{now.year:04d}-{now.month:02d}-{p[1]}" if len(p) == 2 else store_key
+            else:
+                target_key = store_key
+
+        if target_key != store_key:
+            lst.pop(store_idx)
+            if not lst:
+                self.events.pop(store_key, None)
+            self.events.setdefault(target_key, []).append(rec)
+        else:
+            self.events[store_key][store_idx] = rec
+        self.save()
+        return True
 
     def toggle_event(self, date_key: str, idx: int) -> None:
         entries = self._day_entries(date_key)
@@ -201,7 +361,7 @@ class CalendarStore:
         for k, evs in self.events.items():
             if not evs:
                 continue
-            if k.startswith(prefix) or k.startswith(a_prefix):
+            if k.startswith(prefix) or k.startswith(a_prefix) or k.startswith("MONTHLY-"):
                 try:
                     days.add(int(k.split("-")[-1]))
                 except Exception:
@@ -209,16 +369,20 @@ class CalendarStore:
         return days
 
     def list_important_events(self, today: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        import calendar as _cal
+
         ref = (today or datetime.now()).date()
         out: List[Dict[str, Any]] = []
         for skey, evs in self.events.items():
             is_annual = skey.startswith("ANNUAL-")
+            is_monthly = skey.startswith("MONTHLY-")
             for sidx, rec in enumerate(evs):
                 if not isinstance(rec, dict):
                     continue
                 yearly = is_annual or bool(rec.get("yearly", False))
-                important = bool(rec.get("important", False)) or yearly
-                if not (yearly or important):
+                repeat = "yearly" if yearly else ("monthly" if (is_monthly or str(rec.get("repeat", "")) == "monthly") else "none")
+                important = bool(rec.get("important", False)) or yearly or is_monthly
+                if not (yearly or is_monthly or important):
                     continue
                 parts = skey.split("-")
                 days_until = 9999
@@ -227,18 +391,25 @@ class CalendarStore:
                 try:
                     if is_annual and len(parts) == 3:
                         mm, dd = int(parts[1]), int(parts[2])
-                        cand = ref.replace(year=ref.year, month=mm, day=min(dd, 28 if mm == 2 else 30 if mm in (4, 6, 9, 11) else 31))
-                        try:
-                            cand = ref.replace(year=ref.year, month=mm, day=dd)
-                        except ValueError:
-                            pass
+                        max_d = _cal.monthrange(ref.year, mm)[1]
+                        cand = ref.replace(year=ref.year, month=mm, day=min(dd, max_d))
                         if cand < ref:
-                            try:
-                                cand = cand.replace(year=ref.year + 1)
-                            except ValueError:
-                                cand = ref.replace(year=ref.year + 1, month=mm, day=28)
+                            ny = ref.year + 1
+                            cand = ref.replace(year=ny, month=mm, day=min(dd, _cal.monthrange(ny, mm)[1]))
                         days_until = (cand - ref).days
                         label_date = f"{dd:02d}/{mm:02d}"
+                        jump_year, jump_month, jump_day = cand.year, cand.month, cand.day
+                    elif is_monthly and len(parts) == 2:
+                        dd = int(parts[1])
+                        max_d = _cal.monthrange(ref.year, ref.month)[1]
+                        cand = ref.replace(day=min(dd, max_d))
+                        if cand < ref:
+                            nm = ref.month + 1
+                            ny = ref.year + (1 if nm > 12 else 0)
+                            nm = 1 if nm > 12 else nm
+                            cand = ref.replace(year=ny, month=nm, day=min(dd, _cal.monthrange(ny, nm)[1]))
+                        days_until = (cand - ref).days
+                        label_date = f"le {dd:02d}"
                         jump_year, jump_month, jump_day = cand.year, cand.month, cand.day
                     elif len(parts) == 3:
                         yy, mm, dd = int(parts[0]), int(parts[1]), int(parts[2])
@@ -248,20 +419,112 @@ class CalendarStore:
                         jump_year, jump_month, jump_day = yy, mm, dd
                 except Exception:
                     pass
+                cat = str(rec.get("category") or "event")
+                if cat not in CATEGORY_META:
+                    cat = "event"
+                try:
+                    rem = int(rec.get("remind_days", 1))
+                except (TypeError, ValueError):
+                    rem = 1
                 out.append(
                     {
                         "store_key": skey,
                         "store_idx": sidx,
                         "text": str(rec.get("text") or ""),
                         "yearly": yearly,
+                        "repeat": repeat,
                         "important": important,
+                        "category": cat,
+                        "remind_days": rem if rem in REMIND_CHOICES else 1,
+                        "time_str": str(rec.get("time_str") or ""),
+                        "notes": str(rec.get("notes") or ""),
                         "days_until": days_until,
                         "label_date": label_date,
                         "jump_ymd": (jump_year, jump_month, jump_day),
                     }
                 )
-        out.sort(key=lambda x: (0 if x["days_until"] >= 0 else 1, abs(x["days_until"]), x["text"].lower()))
+        out.sort(key=lambda x: (0 if x["days_until"] >= 0 else 1, abs(x["days_until"]), x["time_str"], x["text"].lower()))
         return out
+
+    def upcoming_reminders(self, today: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """Retourne les dates importantes dont l'échéance entre dans leur fenêtre de rappel."""
+        return [
+            it
+            for it in self.list_important_events(today=today)
+            if int(it.get("remind_days", 1)) >= 0 and 0 <= int(it["days_until"]) <= int(it.get("remind_days", 1))
+        ]
+
+
+def parse_important_date_input(raw_d: str, fallback_key: str, ref_year: Optional[int] = None) -> Tuple[Optional[str], str]:
+    """Valide une saisie JJ/MM ou JJ/MM/AAAA (ou AAAA-MM-JJ) et retourne `(date_key, erreur)`."""
+    clean = (raw_d or "").strip()
+    if not clean:
+        return fallback_key, ""
+    yr_now = int(ref_year or datetime.now().year)
+    sep = "/" if "/" in clean else "-"
+    parts = [p.strip() for p in clean.split(sep) if p.strip()]
+    try:
+        if len(parts) == 2:
+            dd, mm = int(parts[0]), int(parts[1])
+            yy = yr_now
+        elif len(parts) == 3:
+            if len(parts[0]) == 4:
+                yy, mm, dd = int(parts[0]), int(parts[1]), int(parts[2])
+            else:
+                dd, mm, yy = int(parts[0]), int(parts[1]), int(parts[2])
+        else:
+            return None, "Format attendu : JJ/MM ou JJ/MM/AAAA"
+        # Valider le jour réel (accepte 29/02 même hors année bissextile)
+        chk_y = yy if not (mm == 2 and dd == 29 and len(parts) == 2) else 2024
+        datetime(chk_y, mm, dd)
+        return f"{yy:04d}-{mm:02d}-{dd:02d}", ""
+    except ValueError:
+        return None, f"Date invalide : {clean}"
+
+
+def check_and_notify_reminders(store: Optional[CalendarStore] = None, force: bool = False) -> int:
+    """Envoie une notification bureau par échéance proche (max 1×/jour sauf `force=True`)."""
+    st = store or CalendarStore()
+    due = st.upcoming_reminders()
+    if not due:
+        return 0
+    if os.environ.get("PROJECT_K_DRY_RUN") == "1":
+        return len(due)
+    today_tag = datetime.now().strftime("%Y-%m-%d")
+    stamp = Path.home() / ".cache" / "project_k" / "clock_reminders_last.txt"
+    if not force:
+        try:
+            if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == today_tag:
+                return 0
+        except OSError:
+            pass
+    notify_py = PROJECT_ROOT / "overlay-os" / "notify" / "pk-notify.py"
+    sent = 0
+    if notify_py.is_file():
+        import subprocess
+
+        for it in due[:5]:
+            du = int(it["days_until"])
+            when = "Aujourd'hui" if du == 0 else ("Demain" if du == 1 else f"Dans {du} jours")
+            glyph, cat_lbl = CATEGORY_META.get(str(it.get("category", "event")), ("◈", "Événement"))
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    str(notify_py),
+                    "--send",
+                    f"{glyph} {cat_lbl} — {when}",
+                    f"{it['label_date']} · {it['text']}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            sent += 1
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(today_tag, encoding="utf-8")
+    except OSError:
+        pass
+    return sent
 
 
 class _ProgressRing(Gtk.DrawingArea):
@@ -398,6 +661,9 @@ class ClockWindow(BaseMinimalViewerWindow):
     def _on_base_key_press(self, _widget: Gtk.Widget, event: Gdk.EventKey) -> bool:
         keyname = Gdk.keyval_name(event.keyval) or ""
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        if keyname == "Escape" and hasattr(self, "stack") and self.stack.get_visible_child_name() == "editor":
+            self._close_event_editor()
+            return True
         if keyname == "F11":
             self.toggle_fullscreen()
             return True
@@ -444,6 +710,7 @@ class ClockWindow(BaseMinimalViewerWindow):
 
         self._build_calendar_page()
         self._build_important_page()
+        self._build_event_editor_page()
         self._build_pomo_page()
         self._switch_tab("cal")
 
@@ -466,37 +733,17 @@ class ClockWindow(BaseMinimalViewerWindow):
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         right.get_style_context().add_class("pk-settings-section")
+        day_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.lbl_day_title = Gtk.Label(label="MÉMOS DU JOUR", xalign=0)
         self.lbl_day_title.get_style_context().add_class("pk-section-title")
-        right.pack_start(self.lbl_day_title, False, False, 0)
+        day_hdr.pack_start(self.lbl_day_title, True, True, 0)
 
-        add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.entry_event = Gtk.Entry()
-        self.entry_event.set_width_chars(10)
-        self.entry_event.set_placeholder_text("ajouter un mémo / rappel...")
-        self.entry_event.get_style_context().add_class("pk-minimal-entry")
-        self.entry_event.connect("activate", lambda *_: self._on_add_event())
-        add_row.pack_start(self.entry_event, True, True, 0)
-
-        btn_add = Gtk.Button(label="+")
-        btn_add.get_style_context().add_class("pk-tag-active")
-        btn_add.connect("clicked", lambda *_: self._on_add_event())
-        add_row.pack_end(btn_add, False, False, 0)
-        right.pack_start(add_row, False, False, 0)
-
-        opts_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._opt_yearly = False
-        self._opt_important = False
-        self.btn_opt_yearly = Gtk.Button(label="↻ Tous les ans")
-        self.btn_opt_yearly.get_style_context().add_class("pk-tag")
-        self.btn_opt_yearly.connect("clicked", lambda *_: self._toggle_add_opt("yearly"))
-        opts_row.pack_start(self.btn_opt_yearly, False, False, 0)
-
-        self.btn_opt_important = Gtk.Button(label="★ Important")
-        self.btn_opt_important.get_style_context().add_class("pk-tag")
-        self.btn_opt_important.connect("clicked", lambda *_: self._toggle_add_opt("important"))
-        opts_row.pack_start(self.btn_opt_important, False, False, 0)
-        right.pack_start(opts_row, False, False, 0)
+        self.btn_cal_new = Gtk.Button(label="+ Créer")
+        self.btn_cal_new.get_style_context().add_class("pk-tag-active")
+        self.btn_cal_new.set_tooltip_text("Créer un événement ou rappel (date, heure, répétition, catégorie, alerte)")
+        self.btn_cal_new.connect("clicked", lambda *_: self.open_event_editor(default_important=False, return_tab="cal"))
+        day_hdr.pack_end(self.btn_cal_new, False, False, 0)
+        right.pack_start(day_hdr, False, False, 0)
 
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -508,19 +755,6 @@ class ClockWindow(BaseMinimalViewerWindow):
         self.stack.add_named(page, "cal")
         self._mark_calendar_days()
         self._refresh_day_events()
-
-    def _toggle_add_opt(self, kind: str) -> None:
-        if kind == "yearly":
-            self._opt_yearly = not self._opt_yearly
-            if self._opt_yearly:
-                self._opt_important = True
-        else:
-            self._opt_important = not self._opt_important
-        for btn, active in ((self.btn_opt_yearly, self._opt_yearly), (self.btn_opt_important, self._opt_important)):
-            ctx = btn.get_style_context()
-            ctx.remove_class("pk-tag")
-            ctx.remove_class("pk-tag-active")
-            ctx.add_class("pk-tag-active" if active else "pk-tag")
 
     def _selected_date_key(self) -> str:
         y, m, d = self.calendar.get_date()
@@ -541,93 +775,98 @@ class ClockWindow(BaseMinimalViewerWindow):
 
     def _refresh_day_events(self) -> None:
         dkey = self._selected_date_key()
-        self.lbl_day_title.set_text(f"MÉMOS // {dkey}")
+        try:
+            dt_d = datetime.strptime(dkey, "%Y-%m-%d")
+            self.lbl_day_title.set_text(dt_d.strftime("%d/%m/%Y"))
+        except ValueError:
+            self.lbl_day_title.set_text(dkey)
         for ch in self.events_box.get_children():
             self.events_box.remove(ch)
         evs = self.store.get_day(dkey)
         if not evs:
-            lbl = Gtk.Label(label="Aucun mémo pour cette date.", xalign=0)
+            lbl = Gtk.Label(label="Aucun événement. Clique sur « + Créer ».", xalign=0)
             lbl.get_style_context().add_class("pk-muted")
             self.events_box.pack_start(lbl, False, False, 6)
         else:
             for idx, rec in enumerate(evs):
                 row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
                 row.get_style_context().add_class("pk-row-file")
-                cb = Gtk.CheckButton(label=str(rec.get("text", "")))
+                gl, _clbl = CATEGORY_META.get(str(rec.get("category", "event")), ("◈", "Événement"))
+                t_pre = f"{rec['time_str']} · " if rec.get("time_str") else ""
+                cb = Gtk.CheckButton(label=f"{t_pre}{gl} {rec.get('text', '')}")
                 cb.set_active(bool(rec.get("done", False)))
                 cb.connect("toggled", lambda *_, dk=dkey, i=idx: (self.store.toggle_event(dk, i), self._refresh_day_events()))
                 row.pack_start(cb, True, True, 0)
-                if rec.get("yearly"):
-                    bdg = Gtk.Label(label="↻ ANNUEL")
+                if rec.get("repeat") in ("yearly", "monthly"):
+                    bdg = Gtk.Label(label="↻ ANNUEL" if rec.get("repeat") == "yearly" else "↻ MENSUEL")
                     bdg.get_style_context().add_class("pk-badge-dir")
                     row.pack_start(bdg, False, False, 0)
-                b_imp = Gtk.Button(label="★" if rec.get("important") else "☆")
-                b_imp.get_style_context().add_class("pk-ghost")
-                b_imp.set_tooltip_text("Marquer / retirer des importants")
-                b_imp.connect("clicked", lambda *_, dk=dkey, i=idx: (self.store.toggle_important(dk, i), self._refresh_day_events(), self._refresh_important_events()))
-                row.pack_start(b_imp, False, False, 0)
+                b_ed = Gtk.Button(label="✎")
+                b_ed.get_style_context().add_class("pk-ghost")
+                b_ed.set_tooltip_text("Modifier les paramètres")
+                b_ed.connect(
+                    "clicked",
+                    lambda *_, r=rec, dk=dkey: self.open_event_editor(
+                        edit_record={
+                            "store_key": r["_store_key"],
+                            "store_idx": r["_store_idx"],
+                            "text": r.get("text", ""),
+                            "date_key": dk,
+                            "time_str": r.get("time_str", ""),
+                            "notes": r.get("notes", ""),
+                            "category": r.get("category", "event"),
+                            "repeat": r.get("repeat", "none"),
+                            "remind_days": int(r.get("remind_days", 1)),
+                            "important": bool(r.get("important", False)),
+                        },
+                        return_tab="cal",
+                    ),
+                )
+                row.pack_start(b_ed, False, False, 0)
                 bx = Gtk.Button(label="×")
                 bx.get_style_context().add_class("pk-ghost")
+                bx.set_tooltip_text("Supprimer")
                 bx.connect("clicked", lambda *_, dk=dkey, i=idx: (self.store.remove_event(dk, i), self._mark_calendar_days(), self._refresh_day_events(), self._refresh_important_events()))
                 row.pack_end(bx, False, False, 0)
                 self.events_box.pack_start(row, False, False, 0)
         self.events_box.show_all()
 
-    def _on_add_event(self) -> None:
-        txt = self.entry_event.get_text().strip()
-        if not txt:
-            return
-        self.entry_event.set_text("")
-        self.store.add_event(
-            self._selected_date_key(),
-            txt,
-            yearly=self._opt_yearly,
-            important=self._opt_important,
-        )
-        self._mark_calendar_days()
-        self._refresh_day_events()
-        self._refresh_important_events()
-
     # ── Onglet 2 : Dates importantes & Mémos annuels ─────────────────────
     def _build_important_page(self) -> None:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         sec.get_style_context().add_class("pk-settings-section")
 
-        hdr = Gtk.Label(label="★ DATES IMPORTANTES & MÉMOS ANNUELS", xalign=0)
+        hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hdr = Gtk.Label(label="★ DATES IMPORTANTES", xalign=0)
         hdr.get_style_context().add_class("pk-section-title")
-        sec.pack_start(hdr, False, False, 0)
+        hdr_row.pack_start(hdr, True, True, 0)
+        self.lbl_imp_summary = Gtk.Label(label="", xalign=1)
+        self.lbl_imp_summary.get_style_context().add_class("pk-muted")
+        hdr_row.pack_start(self.lbl_imp_summary, False, False, 4)
 
-        add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.entry_imp_date = Gtk.Entry()
-        self.entry_imp_date.set_width_chars(7)
-        self.entry_imp_date.set_placeholder_text("JJ/MM")
-        self.entry_imp_date.get_style_context().add_class("pk-minimal-entry")
-        add_row.pack_start(self.entry_imp_date, False, False, 0)
+        self.btn_imp_new = Gtk.Button(label="+ Créer")
+        self.btn_imp_new.get_style_context().add_class("pk-tag-active")
+        self.btn_imp_new.set_tooltip_text("Créer une date importante avec tous ses paramètres")
+        self.btn_imp_new.connect("clicked", lambda *_: self.open_event_editor(default_important=True, return_tab="imp"))
+        hdr_row.pack_end(self.btn_imp_new, False, False, 0)
+        sec.pack_start(hdr_row, False, False, 0)
 
-        self.entry_imp_text = Gtk.Entry()
-        self.entry_imp_text.set_placeholder_text("ex: Anniversaire, renouvellement, échéance...")
-        self.entry_imp_text.get_style_context().add_class("pk-minimal-entry")
-        self.entry_imp_text.connect("activate", lambda *_: self._on_add_important())
-        add_row.pack_start(self.entry_imp_text, True, True, 0)
-
-        self._imp_yearly = True
-        self._imp_star = True
-        self.btn_imp_yearly = Gtk.Button(label="↻ Annuel")
-        self.btn_imp_yearly.get_style_context().add_class("pk-tag-active")
-        self.btn_imp_yearly.connect("clicked", lambda *_: self._toggle_imp_opt("yearly"))
-        add_row.pack_start(self.btn_imp_yearly, False, False, 0)
-
-        self.btn_imp_star = Gtk.Button(label="★")
-        self.btn_imp_star.get_style_context().add_class("pk-tag-active")
-        self.btn_imp_star.connect("clicked", lambda *_: self._toggle_imp_opt("important"))
-        add_row.pack_start(self.btn_imp_star, False, False, 0)
-
-        btn_imp_add = Gtk.Button(label="+")
-        btn_imp_add.get_style_context().add_class("pk-tag-active")
-        btn_imp_add.connect("clicked", lambda *_: self._on_add_important())
-        add_row.pack_end(btn_imp_add, False, False, 0)
-        sec.pack_start(add_row, False, False, 0)
+        self._imp_filter_cat = "all"
+        self._imp_filter_btns: Dict[str, Gtk.Button] = {}
+        flt_row = Gtk.FlowBox()
+        flt_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        flt_row.set_max_children_per_line(6)
+        flt_row.set_row_spacing(4)
+        flt_row.set_column_spacing(4)
+        for fid, flbl in (("all", "Tout"),) + tuple((cid, f"{gl} {lbl}") for cid, gl, lbl in IMPORTANT_CATEGORIES):
+            bf = Gtk.Button(label=flbl)
+            bf.get_style_context().add_class("pk-tag-active" if fid == "all" else "pk-tag")
+            bf.set_can_focus(False)
+            bf.connect("clicked", lambda *_, fc=fid: self._set_imp_filter(fc))
+            flt_row.add(bf)
+            self._imp_filter_btns[fid] = bf
+        sec.pack_start(flt_row, False, False, 0)
 
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -638,45 +877,259 @@ class ClockWindow(BaseMinimalViewerWindow):
         page.pack_start(sec, True, True, 0)
         self.stack.add_named(page, "imp")
         self._refresh_important_events()
+        check_and_notify_reminders(self.store)
 
-    def _toggle_imp_opt(self, kind: str) -> None:
-        if kind == "yearly":
-            self._imp_yearly = not self._imp_yearly
-        else:
-            self._imp_star = not self._imp_star
-        for btn, active in ((self.btn_imp_yearly, self._imp_yearly), (self.btn_imp_star, self._imp_star)):
-            ctx = btn.get_style_context()
+    # ── Feuille unifiée « Paramètres d'événement » (style GNOME/Google Calendar) ──
+    def _build_event_editor_page(self) -> None:
+        self._ed_edit_target: Optional[Tuple[str, int]] = None
+        self._ed_return_tab = "cal"
+        self._ed_cat = "event"
+        self._ed_repeat = "none"
+        self._ed_remind_days = 1
+
+        _tc = self.theme_engine.get_active_theme()["colors"]
+        _ac = _tc.get("accent", "#f4f4f5")
+        _sc = _tc.get("accent_secondary", "#71717a")
+
+        sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        sec.get_style_context().add_class("pk-settings-section")
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_ed_title = Gtk.Label(label="NOUVEL ÉVÉNEMENT", xalign=0)
+        self.lbl_ed_title.get_style_context().add_class("pk-section-title")
+        hdr.pack_start(self.lbl_ed_title, True, True, 0)
+        btn_ed_cancel_top = Gtk.Button(label="← Retour")
+        btn_ed_cancel_top.get_style_context().add_class("pk-tag")
+        btn_ed_cancel_top.connect("clicked", lambda *_: self._close_event_editor())
+        hdr.pack_end(btn_ed_cancel_top, False, False, 0)
+        sec.pack_start(hdr, False, False, 0)
+
+        self.entry_ed_title = Gtk.Entry()
+        self.entry_ed_title.set_placeholder_text("Titre (ex : Anniversaire Léa, Rendez-vous, Loyer...)")
+        self.entry_ed_title.get_style_context().add_class("pk-minimal-entry")
+        self.entry_ed_title.connect("activate", lambda *_: self._save_event_editor())
+        sec.pack_start(self.entry_ed_title, False, False, 0)
+
+        dt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        dt_row.pack_start(Gtk.Label(label="Date :", xalign=0), False, False, 0)
+        self.entry_ed_date = Gtk.Entry()
+        self.entry_ed_date.set_width_chars(12)
+        self.entry_ed_date.set_placeholder_text("JJ/MM/AAAA")
+        self.entry_ed_date.get_style_context().add_class("pk-minimal-entry")
+        dt_row.pack_start(self.entry_ed_date, False, False, 0)
+
+        dt_row.pack_start(Gtk.Label(label="Heure :", xalign=0), False, False, 4)
+        self.entry_ed_time = Gtk.Entry()
+        self.entry_ed_time.set_width_chars(7)
+        self.entry_ed_time.set_placeholder_text("HH:MM")
+        self.entry_ed_time.set_tooltip_text("Optionnel — laisser vide pour toute la journée")
+        self.entry_ed_time.get_style_context().add_class("pk-minimal-entry")
+        dt_row.pack_start(self.entry_ed_time, False, False, 0)
+        sec.pack_start(dt_row, False, False, 0)
+
+        # Répétition
+        rep_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        rep_row.pack_start(Gtk.Label(label="Répétition :", xalign=0), False, False, 0)
+        self._ed_repeat_btns: Dict[str, Gtk.Button] = {}
+        for rid, rlbl in REPEAT_CHOICES:
+            br = Gtk.Button(label=rlbl)
+            br.set_can_focus(False)
+            br.connect("clicked", lambda *_, rv=rid: self._set_ed_repeat(rv))
+            rep_row.pack_start(br, False, False, 0)
+            self._ed_repeat_btns[rid] = br
+        sec.pack_start(rep_row, False, False, 0)
+
+        # Catégorie
+        cat_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        cat_wrap.pack_start(Gtk.Label(label="Type :", xalign=0), False, False, 0)
+        cat_row = Gtk.FlowBox()
+        cat_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        cat_row.set_max_children_per_line(5)
+        cat_row.set_row_spacing(4)
+        cat_row.set_column_spacing(4)
+        self._ed_cat_btns: Dict[str, Gtk.Button] = {}
+        for cid, gl, clbl in IMPORTANT_CATEGORIES:
+            bc = Gtk.Button(label=f"{gl} {clbl}")
+            bc.set_can_focus(False)
+            bc.connect("clicked", lambda *_, cv=cid: self._set_ed_cat(cv))
+            cat_row.add(bc)
+            self._ed_cat_btns[cid] = bc
+        cat_wrap.pack_start(cat_row, False, False, 0)
+        sec.pack_start(cat_wrap, False, False, 0)
+
+        # Rappel bureau
+        rem_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        rem_wrap.pack_start(Gtk.Label(label="Alerte :", xalign=0), False, False, 0)
+        rem_row = Gtk.FlowBox()
+        rem_row.set_selection_mode(Gtk.SelectionMode.NONE)
+        rem_row.set_max_children_per_line(5)
+        rem_row.set_row_spacing(4)
+        rem_row.set_column_spacing(4)
+        self._ed_remind_btns: Dict[int, Gtk.Button] = {}
+        for rv in REMIND_CHOICES:
+            bm = Gtk.Button(label=REMIND_LABELS[rv])
+            bm.set_can_focus(False)
+            bm.connect("clicked", lambda *_, r_val=rv: self._set_ed_remind(r_val))
+            rem_row.add(bm)
+            self._ed_remind_btns[rv] = bm
+        rem_wrap.pack_start(rem_row, False, False, 0)
+        sec.pack_start(rem_wrap, False, False, 0)
+
+        # Switch Importance
+        imp_sw_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        imp_sw_row.pack_start(Gtk.Label(label="Afficher dans Dates importantes", xalign=0), True, True, 0)
+        self.sw_ed_important = CyberSwitch(active=False, accent_hex=_ac, secondary_hex=_sc)
+        imp_sw_row.pack_end(self.sw_ed_important, False, False, 0)
+        sec.pack_start(imp_sw_row, False, False, 0)
+
+        self.entry_ed_notes = Gtk.Entry()
+        self.entry_ed_notes.set_placeholder_text("Notes ou lieu (optionnel)...")
+        self.entry_ed_notes.get_style_context().add_class("pk-minimal-entry")
+        sec.pack_start(self.entry_ed_notes, False, False, 0)
+
+        self.lbl_ed_feedback = Gtk.Label(label="", xalign=0)
+        self.lbl_ed_feedback.get_style_context().add_class("pk-muted")
+        sec.pack_start(self.lbl_ed_feedback, False, False, 0)
+
+        ftr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_ed_cancel = Gtk.Button(label="Annuler")
+        btn_ed_cancel.get_style_context().add_class("pk-tag")
+        btn_ed_cancel.connect("clicked", lambda *_: self._close_event_editor())
+        ftr.pack_start(btn_ed_cancel, False, False, 0)
+
+        self.btn_ed_save = Gtk.Button(label="Enregistrer")
+        self.btn_ed_save.get_style_context().add_class("pk-tag-active")
+        self.btn_ed_save.connect("clicked", lambda *_: self._save_event_editor())
+        ftr.pack_end(self.btn_ed_save, False, False, 0)
+        sec.pack_end(ftr, False, False, 0)
+
+        self._set_ed_repeat("none")
+        self._set_ed_cat("event")
+        self._set_ed_remind(1)
+        self.stack.add_named(sec, "editor")
+
+    @staticmethod
+    def _style_choice_group(btns: Dict[Any, Gtk.Button], active_key: Any) -> None:
+        for k, b in btns.items():
+            ctx = b.get_style_context()
             ctx.remove_class("pk-tag")
             ctx.remove_class("pk-tag-active")
-            ctx.add_class("pk-tag-active" if active else "pk-tag")
+            ctx.add_class("pk-tag-active" if k == active_key else "pk-tag")
 
-    def _on_add_important(self) -> None:
-        txt = self.entry_imp_text.get_text().strip()
+    def _set_ed_repeat(self, rep: str) -> None:
+        self._ed_repeat = rep if rep in ("none", "monthly", "yearly") else "none"
+        self._style_choice_group(self._ed_repeat_btns, self._ed_repeat)
+        if self._ed_repeat != "none" and hasattr(self, "sw_ed_important"):
+            self.sw_ed_important.set_active(True)
+
+    def _set_ed_cat(self, cat: str) -> None:
+        self._ed_cat = cat if cat in CATEGORY_META else "event"
+        self._style_choice_group(self._ed_cat_btns, self._ed_cat)
+
+    def _set_ed_remind(self, rdays: int) -> None:
+        self._ed_remind_days = rdays if rdays in REMIND_CHOICES else 1
+        self._style_choice_group(self._ed_remind_btns, self._ed_remind_days)
+
+    def open_event_editor(
+        self,
+        default_important: bool = False,
+        return_tab: str = "cal",
+        edit_record: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._ed_return_tab = return_tab if return_tab in ("cal", "imp") else "cal"
+        self.lbl_ed_feedback.set_text("")
+        if edit_record is not None:
+            self._ed_edit_target = (str(edit_record["store_key"]), int(edit_record["store_idx"]))
+            self.lbl_ed_title.set_text("MODIFIER L'ÉVÉNEMENT")
+            self.btn_ed_save.set_label("Mettre à jour")
+            self.entry_ed_title.set_text(str(edit_record.get("text") or ""))
+            raw_dk = str(edit_record.get("date_key") or edit_record.get("label_date") or "")
+            if len(raw_dk) == 10 and raw_dk[4] == "-":
+                p = raw_dk.split("-")
+                self.entry_ed_date.set_text(f"{p[2]}/{p[1]}/{p[0]}")
+            else:
+                self.entry_ed_date.set_text(str(edit_record.get("label_date") or ""))
+            self.entry_ed_time.set_text(str(edit_record.get("time_str") or ""))
+            self.entry_ed_notes.set_text(str(edit_record.get("notes") or ""))
+            self._set_ed_cat(str(edit_record.get("category") or "event"))
+            self._set_ed_repeat(str(edit_record.get("repeat") or ("yearly" if edit_record.get("yearly") else "none")))
+            self._set_ed_remind(int(edit_record.get("remind_days", 1)))
+            self.sw_ed_important.set_active(bool(edit_record.get("important", True)))
+        else:
+            self._ed_edit_target = None
+            self.lbl_ed_title.set_text("NOUVEL ÉVÉNEMENT")
+            self.btn_ed_save.set_label("Enregistrer")
+            self.entry_ed_title.set_text("")
+            y, m0, d = self.calendar.get_date()
+            self.entry_ed_date.set_text(f"{d:02d}/{m0 + 1:02d}/{y:04d}")
+            self.entry_ed_time.set_text("")
+            self.entry_ed_notes.set_text("")
+            self._set_ed_cat("event")
+            self._set_ed_repeat("yearly" if default_important else "none")
+            self._set_ed_remind(1)
+            self.sw_ed_important.set_active(bool(default_important))
+        self.stack.show_all()
+        self.stack.set_visible_child_name("editor")
+        self.entry_ed_title.grab_focus()
+
+    def _close_event_editor(self) -> None:
+        self._ed_edit_target = None
+        self.stack.set_visible_child_name(self._ed_return_tab)
+
+    def _save_event_editor(self) -> None:
+        txt = self.entry_ed_title.get_text().strip()
         if not txt:
+            self.lbl_ed_feedback.set_text("Saisis un titre.")
             return
-        raw_d = self.entry_imp_date.get_text().strip()
-        now = datetime.now()
-        dkey = self._selected_date_key()
-        if raw_d:
-            sep = "/" if "/" in raw_d else "-"
-            parts = [p.strip() for p in raw_d.split(sep) if p.strip()]
-            try:
-                if len(parts) == 2:
-                    dd, mm = int(parts[0]), int(parts[1])
-                    dkey = f"{now.year:04d}-{mm:02d}-{dd:02d}"
-                elif len(parts) == 3:
-                    if len(parts[0]) == 4:
-                        yy, mm, dd = int(parts[0]), int(parts[1]), int(parts[2])
-                    else:
-                        dd, mm, yy = int(parts[0]), int(parts[1]), int(parts[2])
-                    dkey = f"{yy:04d}-{mm:02d}-{dd:02d}"
-            except ValueError:
-                pass
-        self.store.add_event(dkey, txt, yearly=self._imp_yearly, important=self._imp_star or self._imp_yearly)
-        self.entry_imp_text.set_text("")
-        self.entry_imp_date.set_text("")
+        dkey, derr = parse_important_date_input(self.entry_ed_date.get_text(), self._selected_date_key())
+        if dkey is None:
+            self.lbl_ed_feedback.set_text(derr)
+            return
+        t_str, terr = parse_time_input(self.entry_ed_time.get_text())
+        if t_str is None:
+            self.lbl_ed_feedback.set_text(terr)
+            return
+        notes = self.entry_ed_notes.get_text().strip()
+        is_imp = bool(self.sw_ed_important.get_active()) or self._ed_repeat != "none"
+
+        if self._ed_edit_target is not None:
+            sk, si = self._ed_edit_target
+            ok = self.store.update_important_event(
+                sk,
+                si,
+                text=txt,
+                category=self._ed_cat,
+                repeat=self._ed_repeat,
+                remind_days=self._ed_remind_days,
+                date_key=dkey,
+                important=is_imp,
+                time_str=t_str,
+                notes=notes,
+            )
+            if not ok:
+                self.lbl_ed_feedback.set_text("Échec de mise à jour.")
+                return
+        else:
+            self.store.add_event(
+                dkey,
+                txt,
+                yearly=(self._ed_repeat == "yearly"),
+                important=is_imp,
+                category=self._ed_cat,
+                remind_days=self._ed_remind_days,
+                repeat=self._ed_repeat,
+                time_str=t_str,
+                notes=notes,
+            )
+        self._ed_edit_target = None
         self._mark_calendar_days()
         self._refresh_day_events()
+        self._refresh_important_events()
+        self.stack.set_visible_child_name(self._ed_return_tab)
+
+    def _set_imp_filter(self, cat: str) -> None:
+        self._imp_filter_cat = cat
+        self._style_choice_group(self._imp_filter_btns, cat)
         self._refresh_important_events()
 
     def _jump_to_ymd(self, y: int, m: int, d: int) -> None:
@@ -691,35 +1144,67 @@ class ClockWindow(BaseMinimalViewerWindow):
             return
         for ch in self.imp_box.get_children():
             self.imp_box.remove(ch)
-        items = self.store.list_important_events()
+        all_items = self.store.list_important_events()
+        soon_cnt = sum(1 for x in all_items if 0 <= int(x["days_until"]) <= 7)
+        today_cnt = sum(1 for x in all_items if int(x["days_until"]) == 0)
+        if hasattr(self, "lbl_imp_summary"):
+            parts = [f"{len(all_items)} date{'s' if len(all_items) != 1 else ''}"]
+            if soon_cnt:
+                parts.append(f"{soon_cnt} sous 7j")
+            if today_cnt:
+                parts.append(f"{today_cnt} aujourd'hui")
+            self.lbl_imp_summary.set_text(" · ".join(parts))
+
+        flt = getattr(self, "_imp_filter_cat", "all")
+        items = all_items if flt == "all" else [it for it in all_items if it.get("category") == flt]
         if not items:
-            lbl = Gtk.Label(label="Aucune date importante ni mémo annuel.", xalign=0)
+            lbl = Gtk.Label(
+                label="Aucune date importante dans cette catégorie." if flt != "all" else "Aucune date importante. Clique sur « + Créer ».",
+                xalign=0,
+            )
             lbl.get_style_context().add_class("pk-muted")
             self.imp_box.pack_start(lbl, False, False, 8)
         else:
             for it in items:
-                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
                 row.get_style_context().add_class("pk-row-dir")
                 du = int(it["days_until"])
-                cd = "AUJOURD'HUI" if du == 0 else (f"J-{du}" if du > 0 else f"J+{abs(du)}")
-                b_jump = Gtk.Button(label=f"{it['label_date']}  ·  {cd}")
-                b_jump.get_style_context().add_class("pk-tag-active" if du == 0 else "pk-tag")
+                cd = "AUJOURD'HUI" if du == 0 else ("DEMAIN" if du == 1 else (f"J-{du}" if du > 0 else f"J+{abs(du)}"))
+                t_suf = f" {it['time_str']}" if it.get("time_str") else ""
+                b_jump = Gtk.Button(label=f"{it['label_date']}{t_suf}  ·  {cd}")
+                b_jump.get_style_context().add_class("pk-tag-active" if 0 <= du <= 1 else "pk-tag")
                 yy, mm, dd = it["jump_ymd"]
                 b_jump.connect("clicked", lambda *_, y=yy, m=mm, d=dd: self._jump_to_ymd(y, m, d))
                 row.pack_start(b_jump, False, False, 0)
 
-                lt = Gtk.Label(label=it["text"], xalign=0)
+                gl, _clbl = CATEGORY_META.get(str(it.get("category", "event")), ("◈", "Événement"))
+                lt = Gtk.Label(label=f"{gl} {it['text']}", xalign=0)
                 lt.set_ellipsize(Pango.EllipsizeMode.END)
+                if it.get("notes"):
+                    lt.set_tooltip_text(str(it["notes"]))
                 row.pack_start(lt, True, True, 0)
 
-                if it["yearly"]:
-                    bdg = Gtk.Label(label="↻ ANNUEL")
+                rem_v = int(it.get("remind_days", 1))
+                if rem_v >= 0:
+                    bdg_rem = Gtk.Label(label=REMIND_LABELS.get(rem_v, f"J-{rem_v}"))
+                    bdg_rem.get_style_context().add_class("pk-muted")
+                    row.pack_start(bdg_rem, False, False, 0)
+
+                if it.get("repeat") in ("yearly", "monthly"):
+                    bdg = Gtk.Label(label="↻ ANNUEL" if it["repeat"] == "yearly" else "↻ MENSUEL")
                     bdg.get_style_context().add_class("pk-badge-dir")
                     row.pack_start(bdg, False, False, 0)
+
+                b_ed = Gtk.Button(label="✎")
+                b_ed.get_style_context().add_class("pk-ghost")
+                b_ed.set_tooltip_text("Modifier les paramètres")
+                b_ed.connect("clicked", lambda *_, item=it: self.open_event_editor(edit_record=item, return_tab="imp"))
+                row.pack_start(b_ed, False, False, 0)
 
                 sk, si = str(it["store_key"]), int(it["store_idx"])
                 bx = Gtk.Button(label="×")
                 bx.get_style_context().add_class("pk-ghost")
+                bx.set_tooltip_text("Supprimer")
                 bx.connect("clicked", lambda *_, k=sk, i=si: (self.store.remove_by_store(k, i), self._mark_calendar_days(), self._refresh_day_events(), self._refresh_important_events()))
                 row.pack_end(bx, False, False, 0)
                 self.imp_box.pack_start(row, False, False, 0)
@@ -943,9 +1428,14 @@ def run_self_test() -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Project_K — Calendrier, Pomodoro & Chronomètre")
     parser.add_argument("--check", "--self-test", dest="self_test", action="store_true")
+    parser.add_argument("--check-reminders", action="store_true", help="Vérifie les échéances proches et envoie les alertes bureau")
     args = parser.parse_args(argv)
     if args.self_test:
         return run_self_test()
+    if args.check_reminders:
+        sent = check_and_notify_reminders(force=True)
+        print(f"REMINDERS={sent}")
+        return 0
     win = ClockWindow(standalone=True)
     win.show_all()
     Gtk.main()

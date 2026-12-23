@@ -36,7 +36,9 @@ from app.pk_sysutils import (  # noqa: E402
     get_mic_volume,
     get_volume,
     list_audio_sinks,
+    list_audio_sources,
     set_default_audio_sink,
+    set_default_audio_source,
     set_mic_volume,
     set_volume,
     toggle_mute,
@@ -113,7 +115,7 @@ class _AudioGlyph(Gtk.DrawingArea):
 
 class AudioControlWindow(BaseMinimalViewerWindow):
     def __init__(self, standalone: bool = True) -> None:
-        super().__init__(Path("audio"), "audio", standalone=standalone, width=450, height=400)
+        super().__init__(Path("audio"), "audio", standalone=standalone, width=460, height=500)
         self.lbl_title.set_text("Audio")
         self.set_title("Audio")
         self._syncing = False
@@ -179,8 +181,8 @@ class AudioControlWindow(BaseMinimalViewerWindow):
         mic_card.pack_start(self.slider_mic, False, False, 0)
         root.pack_start(mic_card, False, False, 0)
 
-        # ── Périphériques de sortie ────────────────────────────────────
-        dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        # ── Périphériques de sortie (cartes & ports : Haut-parleurs / Casque) ──
+        dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         dev_card.get_style_context().add_class("pk-settings-section")
         lbl_dev = Gtk.Label(label="PÉRIPHÉRIQUES DE SORTIE", xalign=0)
         lbl_dev.get_style_context().add_class("pk-section-title")
@@ -191,6 +193,19 @@ class AudioControlWindow(BaseMinimalViewerWindow):
         sc_win.add(self.sinks_box)
         dev_card.pack_start(sc_win, True, True, 0)
         root.pack_start(dev_card, True, True, 0)
+
+        # ── Périphériques d'entrée (microphones & ports) ───────────────
+        in_dev_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        in_dev_card.get_style_context().add_class("pk-settings-section")
+        lbl_in_dev = Gtk.Label(label="PÉRIPHÉRIQUES D'ENTRÉE", xalign=0)
+        lbl_in_dev.get_style_context().add_class("pk-section-title")
+        in_dev_card.pack_start(lbl_in_dev, False, False, 0)
+        sc_in = Gtk.ScrolledWindow()
+        sc_in.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.sources_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        sc_in.add(self.sources_box)
+        in_dev_card.pack_start(sc_in, True, True, 0)
+        root.pack_start(in_dev_card, True, True, 0)
 
         # ── Pied de page : lien rapide Paramètres Son ──────────────────
         foot_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -242,11 +257,35 @@ class AudioControlWindow(BaseMinimalViewerWindow):
             vol = get_volume()
             mic = get_mic_volume()
             sinks = list_audio_sinks()
-            GLib.idle_add(self._apply, vol, mic, sinks)
+            sources = list_audio_sources()
+            GLib.idle_add(self._apply, vol, mic, sinks, sources)
 
         threading.Thread(target=_w, daemon=True).start()
 
-    def _apply(self, vol: dict, mic: dict, sinks: list) -> bool:
+    def _populate_device_box(self, box: Gtk.Box, items: list, empty_msg: str, setter: object) -> None:
+        for ch in box.get_children():
+            box.remove(ch)
+        if not items:
+            lbl = Gtk.Label(label=empty_msg, xalign=0)
+            lbl.get_style_context().add_class("pk-muted")
+            box.pack_start(lbl, False, False, 2)
+        for dev in items:
+            active = bool(dev.get("active"))
+            mark = "● " if active else "○ "
+            b = Gtk.Button(label=f"{mark}{dev['label']}")
+            for ch in b.get_children():
+                if isinstance(ch, Gtk.Label):
+                    ch.set_xalign(0.0)
+                    ch.set_ellipsize(Pango.EllipsizeMode.END)
+            b.get_style_context().add_class("pk-tag-active" if active else "pk-ghost")
+            b.connect(
+                "clicked",
+                lambda *_a, did=dev["id"], fn=setter: (self.lbl_status.set_text(fn(did)[1]), self.refresh_all()),
+            )
+            box.pack_start(b, False, False, 0)
+        box.show_all()
+
+    def _apply(self, vol: dict, mic: dict, sinks: list, sources: Optional[list] = None) -> bool:
         self._syncing = True
         try:
             max_vol = 150 if get_audio_settings().get("overamplification") else 100
@@ -260,24 +299,13 @@ class AudioControlWindow(BaseMinimalViewerWindow):
         finally:
             self._syncing = False
 
-        for ch in self.sinks_box.get_children():
-            self.sinks_box.remove(ch)
-        if not sinks:
-            lbl = Gtk.Label(label="Aucune sortie audio détectée.", xalign=0)
-            lbl.get_style_context().add_class("pk-muted")
-            self.sinks_box.pack_start(lbl, False, False, 2)
-        for sk in sinks:
-            active = bool(sk.get("active"))
-            mark = "● " if active else "○ "
-            b = Gtk.Button(label=f"{mark}{sk['label']}")
-            for ch in b.get_children():
-                if isinstance(ch, Gtk.Label):
-                    ch.set_xalign(0.0)
-                    ch.set_ellipsize(Pango.EllipsizeMode.END)
-            b.get_style_context().add_class("pk-tag-active" if active else "pk-ghost")
-            b.connect("clicked", lambda *_a, sid=sk["id"]: (self.lbl_status.set_text(set_default_audio_sink(sid)[1]), self.refresh_all()))
-            self.sinks_box.pack_start(b, False, False, 0)
-        self.sinks_box.show_all()
+        self._populate_device_box(self.sinks_box, sinks, "Aucune sortie audio détectée.", set_default_audio_sink)
+        self._populate_device_box(
+            self.sources_box,
+            sources if sources is not None else [],
+            "Aucune entrée microphone détectée.",
+            set_default_audio_source,
+        )
         self.lbl_status.set_text("audio synchronisé")
         return False
 

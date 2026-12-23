@@ -2867,7 +2867,13 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertIsInstance(ag_win._ico_voice, _AgentIcon)
             self.assertIsInstance(ag_win._ico_tts, _AgentIcon)
             self.assertIsInstance(ag_win._ico_clear, _AgentIcon)
+            self.assertIsInstance(ag_win._ico_settings, _AgentIcon)
+            self.assertIsInstance(ag_win._ico_send, _AgentIcon)
             self.assertEqual(ag_win._ico_voice.kind, "mic")
+            self.assertEqual(ag_win._ico_settings.kind, "settings")
+            self.assertEqual(ag_win._ico_send.kind, "send")
+            self.assertGreaterEqual(ag_win._ico_settings._size, 17)
+            self.assertGreaterEqual(ag_win._ico_voice._size, 17)
             init_tts = ag_win._tts_enabled
             ag_win._toggle_tts()
             self.assertEqual(ag_win._tts_enabled, not init_tts)
@@ -2879,11 +2885,110 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertEqual(ag_win._lbl_tts.get_text(), "Actif" if init_tts else "Coupé")
             surf_a = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
             ctx_a = cairo.Context(surf_a)
-            for kind in ("mic", "stop", "vol_on", "vol_off", "trash", "paste"):
-                ico_a = _AgentIcon(kind, size=14)
+            for kind in ("mic", "stop", "vol_on", "vol_off", "trash", "paste", "settings", "send"):
+                ico_a = _AgentIcon(kind, size=18)
                 ico_a._on_draw(ico_a, ctx_a)
         finally:
             ag_win.destroy()
+
+        # 2b. Taille proportionnelle des boutons fenêtre, _SettingsGearIcon, et zéro emoji tofu global
+        gtk_css = te.build_gtk_css()
+        self.assertIn("min-width: 26px;", gtk_css)
+        self.assertIn("font-size: 13.5px;", gtk_css)
+        self.assertIn("min-height: 24px;", gtk_css)
+        self.assertIn("class _SettingsGearIcon", (REPO_ROOT / "app" / "main.py").read_text(encoding="utf-8"))
+
+        tofu_chars = set("\u26d3\u2728\U0001f399\U0001f4bb\U0001f4c1\U0001f4c2\U0001f4cb\U0001f4cc\U0001f507\U0001f50a\U0001f5d1\U0001f6e1")
+        for root_dir in (REPO_ROOT / "app", REPO_ROOT / "overlay-os"):
+            for fp in root_dir.rglob("*.py"):
+                if fp.name == "pk_voice.py":
+                    continue
+                for idx_l, ln in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+                    if ln.strip().startswith("#"):
+                        continue
+                    hits = [ch for ch in ln if ch in tofu_chars]
+                    self.assertEqual(hits, [], f"Tofu glyph {hits} in {fp}:{idx_l}")
+
+        # 2c. Audio : multi-ports (Haut-parleurs / Casque sur la même carte) + entrées micro (sans .monitor)
+        import app.pk_sysutils as pksu
+
+        sample_sinks = (
+            "Sink #1\n"
+            "\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n"
+            "\tDescription: Built-in Audio Analog Stereo\n"
+            "\tPorts:\n"
+            "\t\tanalog-output-speaker: Speakers (type: Speaker, priority: 100, availability unknown)\n"
+            "\t\tanalog-output-headphones: Headphones (type: Headphones, priority: 200, available)\n"
+            "\tActive Port: analog-output-headphones\n"
+        )
+        parsed_s = pksu._parse_pactl_devices(sample_sinks, "alsa_output.pci-0000_00_1f.3.analog-stereo", skip_monitors=False)
+        self.assertEqual(len(parsed_s), 2)
+        self.assertTrue(any("Haut-parleurs" in d["label"] and not d["active"] for d in parsed_s))
+        self.assertTrue(any("Casque / Écouteurs" in d["label"] and d["active"] for d in parsed_s))
+
+        sample_sources = (
+            "Source #1\n"
+            "\tName: alsa_output.pci-0000_00_1f.3.analog-stereo.monitor\n"
+            "\tDescription: Monitor of Built-in Audio\n"
+            "Source #2\n"
+            "\tName: alsa_input.pci-0000_00_1f.3.analog-stereo\n"
+            "\tDescription: Built-in Audio Analog Stereo\n"
+            "\tPorts:\n"
+            "\t\tanalog-input-internal-mic: Internal Microphone (type: Mic, priority: 8900, available)\n"
+            "\t\tanalog-input-headset-mic: Headset Microphone (type: Headset, priority: 8800, not available)\n"
+            "\tActive Port: analog-input-internal-mic\n"
+        )
+        parsed_in = pksu._parse_pactl_devices(sample_sources, "alsa_input.pci-0000_00_1f.3.analog-stereo", skip_monitors=True)
+        self.assertEqual(len(parsed_in), 2)
+        self.assertTrue(all(".monitor" not in d["id"] for d in parsed_in))
+        self.assertTrue(any("Micro interne" in d["label"] and d["active"] for d in parsed_in))
+        self.assertTrue(any("débranché" in d["label"] and not d["active"] for d in parsed_in))
+
+        aud_spec = importlib.util.spec_from_file_location("pk_audio_dev_t", str(REPO_ROOT / "overlay-os" / "audio" / "pk-audio.py"))
+        assert aud_spec and aud_spec.loader
+        aud_mod = importlib.util.module_from_spec(aud_spec)
+        aud_spec.loader.exec_module(aud_mod)
+        awin = aud_mod.AudioControlWindow(standalone=False)
+        try:
+            self.assertTrue(hasattr(awin, "sinks_box"))
+            self.assertTrue(hasattr(awin, "sources_box"))
+        finally:
+            awin.destroy()
+
+        # 2d. Dates importantes améliorées (éditeur unifié, heures, répétition mensuelle/annuelle, rappels)
+        from datetime import datetime as _dt_imp
+        from app.pk_clock import parse_important_date_input, parse_time_input
+
+        d_ok, e_ok = parse_important_date_input("14/07", "2026-01-01", ref_year=2026)
+        self.assertEqual((d_ok, e_ok), ("2026-07-14", ""))
+        d_bad, e_bad = parse_important_date_input("32/13", "2026-01-01", ref_year=2026)
+        self.assertIsNone(d_bad)
+        self.assertIn("invalide", e_bad.lower())
+        self.assertEqual(parse_time_input("14h30"), ("14:30", ""))
+        self.assertEqual(parse_time_input(""), ("", ""))
+        self.assertIsNone(parse_time_input("29:99")[0])
+        cst2 = CalendarStore(self.troot / "cal_imp_v2.json")
+        cst2.add_event("2026-12-25", "Anniv", yearly=True, important=True, category="birthday", remind_days=3, time_str="18:00")
+        cst2.add_event("2027-02-01", "Loyer", important=True, category="bill", remind_days=7, repeat="monthly")
+        self.assertIn(1, cst2.get_month_marked_days(2027, 5))
+        due = cst2.upcoming_reminders(today=_dt_imp(2026, 12, 23))
+        self.assertEqual([x["text"] for x in due], ["Anniv"])
+        self.assertTrue(
+            cst2.update_important_event("ANNUAL-12-25", 0, text="Anniv Léa", category="birthday", remind_days=7)
+        )
+        self.assertEqual(cst2.list_important_events(today=_dt_imp(2026, 12, 23))[0]["text"], "Anniv Léa")
+        self.assertEqual(cst2.list_important_events(today=_dt_imp(2026, 12, 23))[0]["remind_days"], 7)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}, clear=False):
+            cw_ed = ClockWindow(calendar_path=self.troot / "cal_imp_v2.json", theme_engine=te, standalone=False, start_timer=False)
+            try:
+                self.assertTrue(hasattr(cw_ed, "btn_cal_new"))
+                self.assertTrue(hasattr(cw_ed, "btn_imp_new"))
+                cw_ed.open_event_editor(default_important=True, return_tab="imp")
+                self.assertEqual(cw_ed.stack.get_visible_child_name(), "editor")
+                cw_ed._close_event_editor()
+                self.assertEqual(cw_ed.stack.get_visible_child_name(), "imp")
+            finally:
+                cw_ed.destroy()
 
         # 3. Notifications & barre : petits boutons icônes Cairo vectoriels (bell/bell_off/trash/close)
         n_spec = importlib.util.spec_from_file_location(
@@ -2896,6 +3001,9 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         cwin = n_mod.NotificationCenterWindow(n_store, theme_engine=te, standalone=False)
         try:
             self.assertIsInstance(cwin._ico_dnd, n_mod._NotifyIcon)
+            self.assertGreaterEqual(cwin._ico_dnd.get_size_request()[0], 16)
+            self.assertGreaterEqual(cwin._ico_clear.get_size_request()[0], 16)
+            self.assertGreaterEqual(cwin._ico_close.get_size_request()[0], 16)
             self.assertIsNone(cwin.btn_dnd.get_label())
             self.assertIn("NOTIFICATIONS", cwin.lbl_title.get_text())
             self.assertEqual(cwin._ico_dnd.kind, "bell")
@@ -2904,7 +3012,8 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertEqual(cwin._ico_dnd.kind, "bell_off")
             surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 24, 24)
             ctx = cairo.Context(surf)
-            cwin._ico_dnd._on_draw(cwin._ico_dnd, ctx)
+            for k in ("bell", "bell_off", "trash", "close"):
+                n_mod._NotifyIcon(k, (244, 244, 245), size=17)._on_draw(cwin._ico_dnd, ctx)
         finally:
             cwin.destroy()
 
@@ -2920,6 +3029,11 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         ico_n._on_draw(ico_n, cairo.Context(surf_b))
         ico_n.set_state(value=0, muted=True)
         ico_n._on_draw(ico_n, cairo.Context(surf_b))
+        for bkind in ("menu", "power", "ram", "net", "vol", "bat"):
+            bi = bar_mod.BarVectorIcon(bkind, (0.0, 0.94, 1.0), (0.95, 0.95, 0.98))
+            if bkind in ("menu", "power"):
+                self.assertEqual(bi.get_size_request(), (18, 18))
+            bi._on_draw(bi, cairo.Context(surf_b))
 
         # 4. Fond d'écran 0-flicker : pk-walld + reload=False sur changement bureau + règles no_anim
         import inspect

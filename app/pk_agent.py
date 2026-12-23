@@ -379,13 +379,45 @@ class _AgentIcon(Gtk.DrawingArea):
 
         cr.save()
         cr.translate(cx, cy)
-        cr.scale(sc_f, sc_f)
+        cr.scale(min(w, h) / 11.6, min(w, h) / 11.6)
         cr.set_source_rgba(r, g, b, a)
-        cr.set_line_width(1.4)
+        cr.set_line_width(1.45)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
 
-        if self.kind == "mic":
+        if self.kind == "settings":
+            n_teeth = 8
+            r_in, r_out = 3.55, 5.15
+            cr.new_path()
+            for i in range(n_teeth):
+                a0 = (i / n_teeth) * math.tau - math.pi / 2.0
+                da = math.tau / n_teeth
+                pts = (
+                    (r_in * math.cos(a0 + da * 0.14), r_in * math.sin(a0 + da * 0.14)),
+                    (r_out * math.cos(a0 + da * 0.28), r_out * math.sin(a0 + da * 0.28)),
+                    (r_out * math.cos(a0 + da * 0.56), r_out * math.sin(a0 + da * 0.56)),
+                    (r_in * math.cos(a0 + da * 0.70), r_in * math.sin(a0 + da * 0.70)),
+                )
+                for j, (px, py) in enumerate(pts):
+                    if i == 0 and j == 0:
+                        cr.move_to(px, py)
+                    else:
+                        cr.line_to(px, py)
+            cr.close_path()
+            cr.set_line_width(1.3)
+            cr.stroke()
+            cr.new_sub_path()
+            cr.arc(0.0, 0.0, 1.8, 0.0, math.tau)
+            cr.stroke()
+        elif self.kind == "send":
+            cr.move_to(3.8, -3.2)
+            cr.line_to(3.8, 1.2)
+            cr.line_to(-4.2, 1.2)
+            cr.move_to(-1.6, -1.5)
+            cr.line_to(-4.2, 1.2)
+            cr.line_to(-1.6, 3.9)
+            cr.stroke()
+        elif self.kind == "mic":
             cr.new_sub_path()
             cr.arc(0.0, -3.4, 2.0, math.pi, 0.0)
             cr.line_to(2.0, 0.2)
@@ -530,7 +562,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.btn_connect.set_tooltip_text("Connecter Compte Google (`agy login`), Super_Swarm ou Clé API")
         self.btn_connect.connect("clicked", lambda *_: self._toggle_connect_view())
 
-        self._ico_tts = _AgentIcon("vol_on" if self._tts_enabled else "vol_off", size=14)
+        self._ico_tts = _AgentIcon("vol_on" if self._tts_enabled else "vol_off", size=16)
         self._lbl_tts = Gtk.Label(label="Actif" if self._tts_enabled else "Coupé")
         _tts_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         _tts_box.set_halign(Gtk.Align.CENTER)
@@ -542,7 +574,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         self._sync_tts_button()
         self.btn_tts.connect("clicked", lambda *_: self._toggle_tts())
 
-        self._ico_clear = _AgentIcon("trash", size=14)
+        self._ico_clear = _AgentIcon("trash", size=16)
         _clr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         _clr_box.set_halign(Gtk.Align.CENTER)
         _clr_box.pack_start(self._ico_clear, False, False, 0)
@@ -709,6 +741,11 @@ class AgentWindow(BaseMinimalViewerWindow):
             font-size: 9px;
             letter-spacing: 0.9px;
             color: {muted};
+        }}
+        button.pk-agent-icon-btn {{
+            padding: 2px;
+            min-width: 30px;
+            min-height: 28px;
         }}
         """
         self._hud_css.load_from_data(css.encode("utf-8"))
@@ -921,8 +958,12 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.lbl_conn_info.get_style_context().add_class("pk-muted")
         meta_row.pack_start(self.lbl_conn_info, True, True, 0)
 
-        self.btn_settings = Gtk.Button(label="⚙")
+        self._ico_settings = _AgentIcon("settings", size=18)
+        self.btn_settings = Gtk.Button()
+        self.btn_settings.add(self._ico_settings)
+        self.btn_settings.set_can_focus(False)
         self.btn_settings.get_style_context().add_class("pk-tag")
+        self.btn_settings.get_style_context().add_class("pk-agent-icon-btn")
         self.btn_settings.set_tooltip_text("Paramètres de l'Agent (modèle, compte, voix, Super Swarm)")
         self.btn_settings.connect("clicked", lambda *_: self._toggle_settings_view())
         meta_row.pack_end(self.btn_settings, False, False, 0)
@@ -1008,11 +1049,12 @@ class AgentWindow(BaseMinimalViewerWindow):
 
         # 3c. Champ de saisie conversationnel fluide + micro vocal
         in_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._ico_voice = _AgentIcon("mic", size=15)
+        self._ico_voice = _AgentIcon("mic", size=18)
         self.btn_voice = Gtk.Button()
         self.btn_voice.add(self._ico_voice)
-        self.btn_voice.set_size_request(32, 28)
+        self.btn_voice.set_size_request(32, 30)
         self.btn_voice.get_style_context().add_class("pk-tag")
+        self.btn_voice.get_style_context().add_class("pk-agent-icon-btn")
         self.btn_voice.set_can_focus(False)
         self.btn_voice.set_tooltip_text("Commande vocale (clic ou Super+Shift+G)")
         self.btn_voice.connect("clicked", lambda *_: self.toggle_voice_capture())
@@ -1025,8 +1067,13 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.entry_prompt.connect("activate", lambda *_: self.send_prompt(self.entry_prompt.get_text()))
         in_row.pack_start(self.entry_prompt, True, True, 0)
 
-        self.btn_send = Gtk.Button(label="↵")
+        self._ico_send = _AgentIcon("send", size=17)
+        self.btn_send = Gtk.Button()
+        self.btn_send.add(self._ico_send)
+        self.btn_send.set_size_request(32, 30)
+        self.btn_send.set_can_focus(False)
         self.btn_send.get_style_context().add_class("pk-tag-active")
+        self.btn_send.get_style_context().add_class("pk-agent-icon-btn")
         self.btn_send.set_tooltip_text("Envoyer")
         self.btn_send.connect("clicked", lambda *_: self.send_prompt(self.entry_prompt.get_text()))
         in_row.pack_start(self.btn_send, False, False, 0)
@@ -2125,10 +2172,11 @@ class AgentWindow(BaseMinimalViewerWindow):
         self._agy_code_row.pack_start(self.entry_agy_code, True, True, 0)
 
         btn_g_paste = Gtk.Button()
-        btn_g_paste.add(_AgentIcon("paste", size=14))
-        btn_g_paste.set_size_request(28, 26)
+        btn_g_paste.add(_AgentIcon("paste", size=17))
+        btn_g_paste.set_size_request(30, 28)
         btn_g_paste.set_tooltip_text("Coller depuis le presse-papiers")
         btn_g_paste.get_style_context().add_class("pk-tag")
+        btn_g_paste.get_style_context().add_class("pk-agent-icon-btn")
         btn_g_paste.connect(
             "clicked",
             lambda *_: self._paste_to_entry_async(self.entry_agy_code, lbl_g_status, "Presse-papier vide."),
@@ -2336,7 +2384,7 @@ class AgentWindow(BaseMinimalViewerWindow):
 
         _paste_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         _paste_box.set_halign(Gtk.Align.CENTER)
-        _paste_box.pack_start(_AgentIcon("paste", size=14), False, False, 0)
+        _paste_box.pack_start(_AgentIcon("paste", size=16), False, False, 0)
         _paste_box.pack_start(Gtk.Label(label="Coller"), False, False, 0)
         btn_paste = Gtk.Button()
         btn_paste.add(_paste_box)

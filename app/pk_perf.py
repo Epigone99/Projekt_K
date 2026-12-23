@@ -1403,14 +1403,14 @@ class PerfWindow(BaseMinimalViewerWindow):
     def _on_row_expanded(self, _tv: Gtk.TreeView, it: Gtk.TreeIter, _path: Gtk.TreePath) -> None:
         if self._updating_procs:
             return
-        gkey = str(self.proc_store[it][1]).split(" (")[0].replace("▸ ", "").replace("📁 ", "").strip()
+        gkey = str(self.proc_store[it][1]).split(" (")[0].replace("▸ ", "").strip()
         if gkey:
             self._expanded_groups.add(gkey)
 
     def _on_row_collapsed(self, _tv: Gtk.TreeView, it: Gtk.TreeIter, _path: Gtk.TreePath) -> None:
         if self._updating_procs:
             return
-        gkey = str(self.proc_store[it][1]).split(" (")[0].replace("▸ ", "").replace("📁 ", "").strip()
+        gkey = str(self.proc_store[it][1]).split(" (")[0].replace("▸ ", "").strip()
         self._expanded_groups.discard(gkey)
 
     @staticmethod
@@ -1655,7 +1655,7 @@ class PerfWindow(BaseMinimalViewerWindow):
         meta = inspect_process_metadata(pid)
         menu = Gtk.Menu()
 
-        mi_open = Gtk.MenuItem(label="📂 Ouvrir l'emplacement du fichier")
+        mi_open = Gtk.MenuItem(label="▸ Ouvrir l'emplacement du fichier")
         mi_open.set_sensitive(bool(meta.get("location_dir")))
         mi_open.connect("activate", lambda *_: self._open_process_location(str(meta.get("location_dir") or "")))
         menu.append(mi_open)
@@ -1664,7 +1664,7 @@ class PerfWindow(BaseMinimalViewerWindow):
         mi_det.connect("activate", lambda *_: self._show_process_details_dialog(pid, name, meta))
         menu.append(mi_det)
 
-        mi_copy = Gtk.MenuItem(label=f"📋 Copier le PID ({pid})")
+        mi_copy = Gtk.MenuItem(label=f"◈ Copier le PID ({pid})")
         mi_copy.connect(
             "activate",
             lambda *_: (

@@ -1213,7 +1213,7 @@ class ProjectKFilePickerDialog(Gtk.Dialog):
         for name, p in shortcuts:
             if p.exists() and p.is_dir() and p not in seen_paths:
                 seen_paths.add(p)
-                btn = Gtk.Button(label=f"📁 {name}")
+                btn = Gtk.Button(label=f"▸ {name}")
                 btn.get_style_context().add_class("pk-ghost")
                 btn.set_can_focus(False)
                 for c in btn.get_children():
@@ -1344,7 +1344,7 @@ class ProjectKFilePickerDialog(Gtk.Dialog):
             self.files_list_box.remove(ch)
 
         if not self.search_filter and self.current_dir.parent != self.current_dir:
-            btn_up = Gtk.Button(label="📁 .. (dossier parent)")
+            btn_up = Gtk.Button(label="▸ .. (dossier parent)")
             btn_up.get_style_context().add_class("pk-ghost")
             for c in btn_up.get_children():
                 if isinstance(c, Gtk.Label):
@@ -1420,7 +1420,7 @@ class ProjectKFilePickerDialog(Gtk.Dialog):
         files.sort(key=lambda item: item[1].lower())
 
         for d in dirs:
-            btn_dir = Gtk.Button(label=f"📁 {d.name}/")
+            btn_dir = Gtk.Button(label=f"▸ {d.name}/")
             btn_dir.get_style_context().add_class("pk-ghost")
             for c in btn_dir.get_children():
                 if isinstance(c, Gtk.Label):

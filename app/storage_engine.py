@@ -54,7 +54,7 @@ def _default_state_dict() -> Dict[str, Any]:
 class StorageEngine:
     MODES = ("local", "cloud", "synced")
     MODE_LABELS = {
-        "local": "💻 LOCAL PC",
+        "local": "◈ LOCAL PC",
         "cloud": "☁ CLOUD SEUL",
         "synced": "⇄ SYNCHRONISÉ",
     }

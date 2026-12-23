@@ -876,10 +876,10 @@ def _build_notify_css(te: ThemeEngine) -> str:
         color: {muted};
         border: none;
         border-radius: {pill_rad}px;
-        padding: 0px;
-        min-height: 22px;
-        min-width: 22px;
-        font-size: 12px;
+        padding: 2px;
+        min-height: 26px;
+        min-width: 26px;
+        font-size: 14px;
         box-shadow: none;
         text-shadow: none;
     }}
@@ -924,9 +924,9 @@ def _build_notify_css(te: ThemeEngine) -> str:
         color: {fg};
         border: 1px solid rgba({ar}, {ag}, {ab}, 0.15);
         border-radius: {pill_rad}px;
-        padding: 0px 5px;
+        padding: 2px;
         min-width: 28px;
-        min-height: 26px;
+        min-height: 28px;
         box-shadow: none;
         text-shadow: none;
     }}
@@ -978,44 +978,49 @@ class _NotifyIcon(Gtk.DrawingArea):
         w = max(10.0, float(w_obj.get_allocated_width()))
         h = max(10.0, float(w_obj.get_allocated_height()))
         cx, cy = w * 0.5, h * 0.5
+        sc_f = min(w, h) / 11.6
         r, g, b = self._color[0] / 255.0, self._color[1] / 255.0, self._color[2] / 255.0
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(sc_f, sc_f)
         cr.set_source_rgba(r, g, b, 0.94)
-        cr.set_line_width(1.35)
+        cr.set_line_width(1.5)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         cr.set_line_join(cairo.LINE_JOIN_ROUND)
 
         if self.kind in ("bell", "bell_off"):
-            cr.arc(cx, cy - 1.2, 3.8, _math.pi, 0.0)
-            cr.line_to(cx + 5.0, cy + 3.0)
-            cr.line_to(cx - 5.0, cy + 3.0)
+            cr.arc(0.0, -1.2, 3.8, _math.pi, 0.0)
+            cr.line_to(5.0, 3.0)
+            cr.line_to(-5.0, 3.0)
             cr.close_path()
             cr.stroke()
-            cr.arc(cx, cy + 4.3, 1.2, 0.0, _math.pi)
+            cr.arc(0.0, 4.3, 1.2, 0.0, _math.pi)
             cr.stroke()
             if self.kind == "bell_off":
-                cr.move_to(cx - 5.2, cy - 4.8)
-                cr.line_to(cx + 5.2, cy + 5.2)
+                cr.move_to(-5.2, -4.8)
+                cr.line_to(5.2, 5.2)
                 cr.stroke()
         elif self.kind == "trash":
-            cr.move_to(cx - 5.0, cy - 3.0)
-            cr.line_to(cx + 5.0, cy - 3.0)
-            cr.move_to(cx - 2.0, cy - 4.8)
-            cr.line_to(cx + 2.0, cy - 4.8)
-            cr.move_to(cx - 3.6, cy - 3.0)
-            cr.line_to(cx - 3.0, cy + 4.6)
-            cr.line_to(cx + 3.0, cy + 4.6)
-            cr.line_to(cx + 3.6, cy - 3.0)
-            cr.move_to(cx - 1.2, cy - 0.8)
-            cr.line_to(cx - 1.2, cy + 2.8)
-            cr.move_to(cx + 1.2, cy - 0.8)
-            cr.line_to(cx + 1.2, cy + 2.8)
+            cr.move_to(-5.0, -3.0)
+            cr.line_to(5.0, -3.0)
+            cr.move_to(-2.0, -4.8)
+            cr.line_to(2.0, -4.8)
+            cr.move_to(-3.6, -3.0)
+            cr.line_to(-3.0, 4.6)
+            cr.line_to(3.0, 4.6)
+            cr.line_to(3.6, -3.0)
+            cr.move_to(-1.2, -0.8)
+            cr.line_to(-1.2, 2.8)
+            cr.move_to(1.2, -0.8)
+            cr.line_to(1.2, 2.8)
             cr.stroke()
         else:
-            cr.move_to(cx - 3.6, cy - 3.6)
-            cr.line_to(cx + 3.6, cy + 3.6)
-            cr.move_to(cx + 3.6, cy - 3.6)
-            cr.line_to(cx - 3.6, cy + 3.6)
+            cr.move_to(-3.6, -3.6)
+            cr.line_to(3.6, 3.6)
+            cr.move_to(3.6, -3.6)
+            cr.line_to(-3.6, 3.6)
             cr.stroke()
+        cr.restore()
         return False
 
 
@@ -1384,7 +1389,7 @@ class NotificationCenterWindow(Gtk.Window):
         self.lbl_title.get_style_context().add_class("pk-notify-center-title")
         hdr.pack_start(self.lbl_title, True, True, 0)
 
-        self._ico_dnd = _NotifyIcon("bell", fg_rgb_init, size=14)
+        self._ico_dnd = _NotifyIcon("bell", fg_rgb_init, size=17)
         self.btn_dnd = Gtk.Button()
         self.btn_dnd.add(self._ico_dnd)
         self.btn_dnd.get_style_context().add_class("pk-notify-icon-btn")
@@ -1392,7 +1397,7 @@ class NotificationCenterWindow(Gtk.Window):
         self.btn_dnd.connect("clicked", self._on_toggle_dnd)
         hdr.pack_start(self.btn_dnd, False, False, 0)
 
-        self._ico_clear = _NotifyIcon("trash", fg_rgb_init, size=14)
+        self._ico_clear = _NotifyIcon("trash", fg_rgb_init, size=17)
         btn_clear = Gtk.Button()
         btn_clear.add(self._ico_clear)
         btn_clear.get_style_context().add_class("pk-notify-icon-btn")
@@ -1400,7 +1405,7 @@ class NotificationCenterWindow(Gtk.Window):
         btn_clear.connect("clicked", self._on_clear_all)
         hdr.pack_start(btn_clear, False, False, 0)
 
-        self._ico_close = _NotifyIcon("close", mut_rgb_init, size=13)
+        self._ico_close = _NotifyIcon("close", mut_rgb_init, size=16)
         btn_close = Gtk.Button()
         btn_close.add(self._ico_close)
         btn_close.get_style_context().add_class("pk-notify-close")
