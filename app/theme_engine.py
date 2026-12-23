@@ -1639,6 +1639,26 @@ entry.pk-hud-entry:focus {{
                 )
                 self.last_synced_profiles.append(str(prof_dir))
 
+        # 5b. Fichier plat minimal pour le démon C unifié `pk-shelld` (clé hors dict de retour)
+        round_mode = self.get_window_rounding_mode()
+        eff_round = self.get_effective_window_rounding(theme)
+        runtime_conf = self.export_root / "overlay-os" / "theme-runtime.conf"
+        runtime_conf.parent.mkdir(parents=True, exist_ok=True)
+        runtime_content = (
+            f"bg_rgb = {r},{gr},{b}\n"
+            f"panel_rgb = {pr},{pgr},{pb}\n"
+            f"fg = {c['fg']}\n"
+            f"fg_muted = {c['fg_muted']}\n"
+            f"accent = {c['accent']}\n"
+            f"accent_secondary = {c['accent_secondary']}\n"
+            f"danger = {c['danger']}\n"
+            f"opacity = {opacity:.2f}\n"
+            f"border_radius = {radius}\n"
+            f"window_rounding = {eff_round}\n"
+            f"rounding_mode = {round_mode}\n"
+        )
+        runtime_conf.write_text(runtime_content, encoding="utf-8")
+
         if reload:
             self.reload_live_components()
 

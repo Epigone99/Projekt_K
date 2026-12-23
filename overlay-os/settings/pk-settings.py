@@ -1424,11 +1424,15 @@ class SettingsWindow(BaseMinimalViewerWindow):
             style = "cyber_scan"
         self._update_bar_cfg(fx_style=style, ascii_fx_enabled=(style != "off"), restart_bar=False)
         fx_bin = PROJECT_ROOT / "native" / "bin" / "pk-fx"
-        if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY") and fx_bin.exists():
-            # Garder pk-fx actif même si style == "off" afin que le HUD dimensionnel Super+Flèches fonctionne toujours.
-            chk = subprocess.run(["pgrep", "-x", "pk-fx"], capture_output=True)
-            if chk.returncode != 0:
-                subprocess.Popen([str(fx_bin)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY"):
+            shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
+            if shelld_chk.returncode == 0:
+                subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
+            elif fx_bin.exists():
+                # Garder pk-fx actif même si style == "off" afin que le HUD dimensionnel Super+Flèches fonctionne toujours.
+                chk = subprocess.run(["pgrep", "-x", "pk-fx"], capture_output=True)
+                if chk.returncode != 0:
+                    subprocess.Popen([str(fx_bin)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         for fid, bf in getattr(self, "_fx_style_btns", {}).items():
             ctx = bf.get_style_context()
             ctx.remove_class("pk-tag-active")
@@ -1684,6 +1688,12 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         self.wall_flow.show_all()
         self._rebuild_folder_drawer()
+        try:
+            from app.pk_mem import trim_process_memory
+
+            trim_process_memory()
+        except Exception:
+            pass
 
     def _rebuild_folder_drawer(self) -> None:
         if not hasattr(self, "folder_drawer"):
@@ -1946,10 +1956,14 @@ class SettingsWindow(BaseMinimalViewerWindow):
         if restart_bar:
             self.lbl_status.set_text(f"barre : {cfg.get('style')} / {cfg.get('position')}")
             if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY"):
-                bar_py = PROJECT_ROOT / "overlay-os" / "bar" / "pk-bar.py"
-                if bar_py.exists():
-                    subprocess.run(["pkill", "-f", "pk-bar.py"], capture_output=True)
-                    subprocess.Popen([sys.executable, str(bar_py)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
+                if shelld_chk.returncode == 0:
+                    subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
+                else:
+                    bar_py = PROJECT_ROOT / "overlay-os" / "bar" / "pk-bar.py"
+                    if bar_py.exists():
+                        subprocess.run(["pkill", "-f", "pk-bar.py"], capture_output=True)
+                        subprocess.Popen([sys.executable, str(bar_py)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def _choose_wallpaper_image(self) -> None:
         dlg = ProjectKFilePickerDialog(

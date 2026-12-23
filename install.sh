@@ -242,6 +242,9 @@ deploy_app() {
     if [[ -x "$PROJECT_ROOT/native/bin/pkctl-fast" ]]; then
         ln -sf "$PROJECT_ROOT/native/bin/pkctl-fast" "$TARGET_PREFIX/bin/pkctl-fast"
     fi
+    if [[ -x "$PROJECT_ROOT/native/bin/pk-shelld" ]]; then
+        ln -sf "$PROJECT_ROOT/native/bin/pk-shelld" "$TARGET_PREFIX/bin/pk-shelld"
+    fi
 
     cat > "$TARGET_HOME/.local/share/applications/project-k.desktop" <<EOF
 [Desktop Entry]
@@ -366,6 +369,11 @@ ZSHPK
         _hypr_dst2="$CFG_DIR/overlay-os/hyprland-colors.conf"
         [[ "$(readlink -f "$_hypr_src" 2>/dev/null || echo "$_hypr_src")" != "$(readlink -f "$_hypr_dst1" 2>/dev/null || echo "$_hypr_dst1")" ]] && ln -sf "$_hypr_src" "$_hypr_dst1"
         [[ "$(readlink -f "$_hypr_src" 2>/dev/null || echo "$_hypr_src")" != "$(readlink -f "$_hypr_dst2" 2>/dev/null || echo "$_hypr_dst2")" ]] && ln -sf "$_hypr_src" "$_hypr_dst2"
+    fi
+    if [[ -f "$EXPORT_DIR/overlay-os/theme-runtime.conf" ]]; then
+        _rt_src="$EXPORT_DIR/overlay-os/theme-runtime.conf"
+        _rt_dst="$CFG_DIR/overlay-os/theme-runtime.conf"
+        [[ "$(readlink -f "$_rt_src" 2>/dev/null || echo "$_rt_src")" != "$(readlink -f "$_rt_dst" 2>/dev/null || echo "$_rt_dst")" ]] && ln -sf "$_rt_src" "$_rt_dst"
     fi
     cp -f "$hypr_src" "$TARGET_HOME/.config/hypr/hyprland.conf"
     [[ -f "$PROJECT_ROOT/overlay-os/hyprland.lua" ]] && cp -f "$PROJECT_ROOT/overlay-os/hyprland.lua" "$TARGET_HOME/.config/hypr/hyprland.lua"

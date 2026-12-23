@@ -278,12 +278,15 @@ else
     cp -a "$SRC/." "/home/${PK_USER}/Project_k/"
 fi
 
-# Importer les fonds d'écran HD de la clé USB dans la galerie (et lien dans ~/Images)
+# Importer les fonds d'écran HD de la clé USB via liens symboliques (économise ~28 Mo de RAM tmpfs)
 USB_WALL="$(dirname "$SRC")/Wallpapers"
 if [[ -d "$USB_WALL" ]]; then
-    echo "  -> Import des fonds d'écran HD depuis la clé USB..."
+    echo "  -> Liaison des fonds d'écran HD depuis la clé USB..."
     mkdir -p "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images"
-    cp -a "$USB_WALL/." "/home/${PK_USER}/.local/share/backgrounds/"
+    for _wf in "$USB_WALL"/*; do
+        [[ -f "$_wf" ]] || continue
+        ln -sfn "$_wf" "/home/${PK_USER}/.local/share/backgrounds/$(basename "$_wf")" 2>/dev/null || cp -a "$_wf" "/home/${PK_USER}/.local/share/backgrounds/"
+    done
     ln -sfn "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images/Wallpapers"
 fi
 
@@ -293,8 +296,10 @@ sed -i "s/kb_layout = fr/kb_layout = ${HYPR_KB}/" "/home/${PK_USER}/Project_k/ov
 
 chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}"
 if [[ "$PK_EDITION" == "normal" && -f "/home/${PK_USER}/Project_k/native/build.sh" ]]; then
-    echo "  -> Compilation des moteurs natifs (pk-walld, pk-fx, pk-sysinfo)..."
+    echo "  -> Compilation des moteurs natifs (pk-shelld, pk-walld, pk-fx, pk-sysinfo)..."
     su - "$PK_USER" -c 'cd ~/Project_k && bash ./native/build.sh' || true
+    # Libérer gcc et pkgconf devenus inutiles en tmpfs RAM (~310 Mo économisés sur Live USB)
+    pacman -Rdd --noconfirm gcc pkgconf 2>/dev/null || true
 fi
 su - "$PK_USER" -c 'cd ~/Project_k && bash ./install.sh --full'
 # Supprimer la copie tampon du profil Zen une fois déployée dans ~/.zen (économise ~50 Mo de RAM)

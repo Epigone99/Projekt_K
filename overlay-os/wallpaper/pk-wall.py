@@ -162,6 +162,13 @@ def extract_dominant_accent(img_path: Path) -> str:
         ll = max(0.52, min(0.72, ll))
         ss = max(0.55, min(0.95, ss))
         nr, ng, nb = colorsys.hls_to_rgb(hh, ll, ss)
+        del pb
+        try:
+            from app.pk_mem import trim_process_memory
+
+            trim_process_memory()
+        except Exception:
+            pass
         return f"#{int(round(nr * 255)):02x}{int(round(ng * 255)):02x}{int(round(nb * 255)):02x}"
     except Exception:
         return "#38bdf8"
@@ -552,6 +559,13 @@ def fit_wallpaper_for_monitor(src: Path, width: Optional[int] = None, height: Op
         files = sorted(out_dir.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in files[24:]:
             old.unlink(missing_ok=True)
+        del cropped, scaled, pb
+        try:
+            from app.pk_mem import trim_process_memory
+
+            trim_process_memory()
+        except Exception:
+            pass
         return out
     except Exception:
         return Path(os.path.expanduser(str(src)))
@@ -629,6 +643,23 @@ def _send_walld_set(image_path: Path, sock_path: Optional[Path] = None, timeout:
             s.settimeout(timeout)
             s.connect(str(sp))
             s.sendall(f"SET {image_path}\n".encode("utf-8"))
+            rep = s.recv(64).decode("utf-8", errors="ignore").strip().upper()
+        return rep == "OK"
+    except OSError:
+        return False
+
+
+def _send_walld_hide(sock_path: Optional[Path] = None, timeout: float = 0.25) -> bool:
+    import socket as _socket
+
+    sp = sock_path or _walld_sock_path()
+    if not sp.exists():
+        return False
+    try:
+        with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(sp))
+            s.sendall(b"HIDE\n")
             rep = s.recv(64).decode("utf-8", errors="ignore").strip().upper()
         return rep == "OK"
     except OSError:
@@ -954,6 +985,13 @@ def render_wallpaper(out_path: Path, mode: str = "wireframe", width: int = 1920,
         cr.show_text(brand)
 
     surf.write_to_png(str(out_path))
+    del cr, surf
+    try:
+        from app.pk_mem import trim_process_memory
+
+        trim_process_memory()
+    except Exception:
+        pass
     return out_path
 
 
@@ -1207,6 +1245,7 @@ def apply_wallpaper(
         "start_new_session": True,
     }
     if m in ("animated", "animated_orbital", "animated_hype"):
+        _send_walld_hide()
         subprocess.run(["pkill", "-x", "pk-walld"], capture_output=True)
         style = "orbital" if m == "animated_orbital" else ("hype" if m == "animated_hype" else "constellation")
         if style == "constellation":
@@ -1218,6 +1257,7 @@ def apply_wallpaper(
         return
 
     if m == "video" and p:
+        _send_walld_hide()
         subprocess.run(["pkill", "-x", "pk-walld"], capture_output=True)
         target_v = Path(os.path.expanduser(p))
         if target_v.is_file():

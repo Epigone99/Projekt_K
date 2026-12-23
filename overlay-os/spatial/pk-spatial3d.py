@@ -1530,6 +1530,12 @@ class SpatialRoomWindow(Gtk.Window):
 
         self._refresh_hud_badges()
         self._ensure_tick()
+        try:
+            from app.pk_mem import trim_process_memory
+
+            trim_process_memory()
+        except Exception:
+            pass
 
     def _compute_palette(self) -> Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]:
         tc = self.te.get_active_theme()["colors"]

@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define CACHE_CAP 8
+#define CACHE_CAP 2
 #define FADE_MS 130.0
 
 typedef struct {
@@ -127,14 +128,28 @@ static cairo_surface_t *load_cached_surface(const char *path, int target_w, int 
         }
     }
 
+    int iw = 0, ih = 0;
     GError *err = NULL;
-    GdkPixbuf *pb = gdk_pixbuf_new_from_file(path, &err);
+    GdkPixbuf *pb = NULL;
+    if (gdk_pixbuf_get_file_info(path, &iw, &ih) != NULL && iw > 0 && ih > 0 && (iw > target_w || ih > target_h)) {
+        double scale = fmax((double)target_w / (double)iw, (double)target_h / (double)ih);
+        int sw = (int)llround((double)iw * scale);
+        int sh = (int)llround((double)ih * scale);
+        if (sw < target_w) sw = target_w;
+        if (sh < target_h) sh = target_h;
+        pb = gdk_pixbuf_new_from_file_at_scale(path, sw, sh, TRUE, &err);
+        if (!pb && err) { g_error_free(err); err = NULL; }
+    }
+    if (!pb) {
+        pb = gdk_pixbuf_new_from_file(path, &err);
+    }
     if (!pb) {
         if (err) g_error_free(err);
         return NULL;
     }
     cairo_surface_t *surf = pixbuf_to_surface(pb, target_w, target_h);
     g_object_unref(pb);
+    (void)malloc_trim(0);
     if (!surf) return NULL;
 
     int slot = (free_idx >= 0) ? free_idx : lru_idx;
@@ -159,6 +174,7 @@ static gboolean on_fade_tick(gpointer data) {
             g_prev_surf = NULL;
         }
         if (g_area) gtk_widget_queue_draw(g_area);
+        (void)malloc_trim(0);
         return G_SOURCE_REMOVE;
     }
     if (g_area) gtk_widget_queue_draw(g_area);
@@ -254,6 +270,15 @@ static gboolean on_sock_accept(GIOChannel *src, GIOCondition cond, gpointer data
             buf[n] = '\0';
             if (strncmp(buf, "PING", 4) == 0) {
                 (void)!write(cfd, "PONG\n", 5);
+            } else if (strncmp(buf, "HIDE", 4) == 0) {
+                if (g_fade_timer_id) { g_source_remove(g_fade_timer_id); g_fade_timer_id = 0; }
+                if (g_prev_surf) { cairo_surface_destroy(g_prev_surf); g_prev_surf = NULL; }
+                if (g_curr_surf) { cairo_surface_destroy(g_curr_surf); g_curr_surf = NULL; }
+                g_curr_path[0] = '\0';
+                cache_evict_all();
+                if (g_win) gtk_widget_hide(g_win);
+                (void)malloc_trim(0);
+                (void)!write(cfd, "OK\n", 3);
             } else {
                 char path_buf[512];
                 if (parse_set_cmd(buf, path_buf, sizeof(path_buf))) {

@@ -26,6 +26,21 @@ if command -v gcc >/dev/null 2>&1; then
             gcc -O3 -Wall -Wextra -o "$OUT/pk-walld" "$ROOT/native/pk-walld.c" \
                 $(pkg-config --cflags --libs gtk+-3.0 cairo gdk-pixbuf-2.0 gtk-layer-shell-0) -lm
             echo "[build] pk-walld (C + GTK3 LayerShell -O3) -> $OUT/pk-walld"
+
+            if pkg-config --exists gio-2.0; then
+                gcc -O3 -Wall -Wextra -o "$OUT/pk-shelld" \
+                    "$ROOT/native/shelld_common.c" \
+                    "$ROOT/native/shelld_wall.c" \
+                    "$ROOT/native/shelld_fx.c" \
+                    "$ROOT/native/shelld_avatar.c" \
+                    "$ROOT/native/shelld_notify.c" \
+                    "$ROOT/native/shelld_bar.c" \
+                    "$ROOT/native/pk-shelld.c" \
+                    $(pkg-config --cflags --libs gtk+-3.0 cairo gdk-pixbuf-2.0 gtk-layer-shell-0 gio-2.0) -lm
+                echo "[build] pk-shelld (C unifié GTK3 LayerShell + GDBus -O3) -> $OUT/pk-shelld"
+            else
+                echo "[skip] pk-shelld (gio-2.0 absent)"
+            fi
         else
             echo "[skip] pk-walld (gdk-pixbuf-2.0 absent)"
         fi

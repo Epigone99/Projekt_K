@@ -342,6 +342,7 @@ _NON_WINDOW_CLASSES = {
     "pk-wall.py",
     "pk-notify.py",
     "pk-switch.py",
+    "pk-shelld",
 }
 
 

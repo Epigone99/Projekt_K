@@ -119,7 +119,7 @@ class PowerMenuWindow(BaseMinimalViewerWindow):
 
     def _logout_session(self) -> None:
         # Nettoyer les daemons d'overlay avant de quitter Hyprland pour éviter les boucles/processus orphelins
-        for proc_pat in ("pk-bar.py", "pk-wall.py", "native/bin/pk-wall", "hypridle", "mako"):
+        for proc_pat in ("pk-shelld", "pk-bar.py", "pk-wall.py", "native/bin/pk-wall", "hypridle", "mako"):
             subprocess.run(["pkill", "-f", proc_pat], capture_output=True)
         self.close_viewer()
         if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):

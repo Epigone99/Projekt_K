@@ -467,6 +467,22 @@ def handle_notify_rpc(
             on_event("refresh", None, None)
         return {"ok": True}
 
+    if action == "remove_history":
+        try:
+            nid = int(req.get("id") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "id invalide"}
+        removed = store.remove_from_history(nid)
+        if on_event is not None:
+            on_event("refresh", nid, None)
+        return {"ok": True, "removed": removed}
+
+    if action == "mark_all_read":
+        store.mark_all_read()
+        if on_event is not None:
+            on_event("refresh", None, None)
+        return {"ok": True}
+
     if action == "get_dnd":
         return {"ok": True, "dnd": store.dnd}
 
@@ -1584,6 +1600,61 @@ class NotificationCenterWindow(Gtk.Window):
         self.list_box.show_all()
 
 
+class RemoteNotifyStore:
+    """Proxy IPC léger vers `notify.sock` (pour `--center-window` lancé à la demande par `pk-shelld`)."""
+
+    def __init__(self, fallback: NotificationStore, socket_path: Optional[Path] = None) -> None:
+        self._fallback = fallback
+        self._sock = socket_path
+
+    def _ipc(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        return send_notify_ipc(req, socket_path=self._sock, timeout=0.6)
+
+    @property
+    def dnd(self) -> bool:
+        res = self._ipc({"action": "get_dnd"})
+        if res.get("ok"):
+            return bool(res.get("dnd", False))
+        return self._fallback.dnd
+
+    def history_items(self) -> List[Dict[str, Any]]:
+        res = self._ipc({"action": "history"})
+        if res.get("ok") and isinstance(res.get("history"), list):
+            return list(res["history"])
+        return self._fallback.history_items()
+
+    def active_items(self) -> List[Dict[str, Any]]:
+        res = self._ipc({"action": "history"})
+        if res.get("ok") and isinstance(res.get("active"), list):
+            return list(res["active"])
+        return self._fallback.active_items()
+
+    def toggle_dnd(self) -> bool:
+        res = self._ipc({"action": "toggle_dnd"})
+        if res.get("ok"):
+            return bool(res.get("dnd", False))
+        return self._fallback.toggle_dnd()
+
+    def clear_history(self) -> None:
+        res = self._ipc({"action": "clear_history"})
+        if res.get("offline"):
+            self._fallback.clear_history()
+
+    def remove_from_history(self, nid: int) -> bool:
+        res = self._ipc({"action": "remove_history", "id": int(nid)})
+        if res.get("ok"):
+            return bool(res.get("removed", False))
+        return self._fallback.remove_from_history(nid)
+
+    def mark_all_read(self) -> None:
+        res = self._ipc({"action": "mark_all_read"})
+        if res.get("offline"):
+            self._fallback.mark_all_read()
+
+    def push(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fallback.push(*args, **kwargs)
+
+
 def run_daemon() -> int:
     te = ThemeEngine(dry_run=True)
     store = NotificationStore()
@@ -1677,6 +1748,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--timeout", type=int, default=-1, help="Durée d'affichage en ms (-1 = auto)")
     parser.add_argument("--replaces-id", type=int, default=0, help="ID de notification à remplacer")
     parser.add_argument("--center", action="store_true", help="Ouvrir/fermer le centre de notifications")
+    parser.add_argument("--center-window", dest="center_window", action="store_true", help="Ouvrir le tiroir éphémère connecté à notify.sock")
     parser.add_argument("--history", action="store_true", help="Afficher l'historique des notifications")
     parser.add_argument("--status", action="store_true", help="Afficher le statut du système de notifications")
     parser.add_argument("--dnd", nargs="?", const="toggle", choices=["on", "off", "toggle"], help="Mode Ne Pas Déranger")
@@ -1780,6 +1852,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             res["daemon"] = True
         print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.center_window:
+        local_store = NotificationStore()
+        probe = send_notify_ipc({"action": "status"}, timeout=0.25)
+        store_obj: Any = RemoteNotifyStore(local_store) if probe.get("ok") else local_store
+        store_obj.mark_all_read()
+        win = NotificationCenterWindow(store_obj, theme_engine=ThemeEngine(dry_run=True), standalone=True)
+        win.open_center()
+        Gtk.main()
         return 0
 
     if args.center:

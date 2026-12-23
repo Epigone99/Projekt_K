@@ -320,7 +320,7 @@ def collect_switch_clients(
             continue
         title = str(c.get("title") or "").strip()
         wclass = str(c.get("class") or c.get("initialClass") or "app").strip()
-        if title in ("PROJECT_K // BAR", "PROJECT_K // WALLPAPER", "PROJECT_K // NOTIFY", "PROJECT_K // SWITCH", "PROJECT_K // AVATAR", "PROJECT_K // AGENT HUD"):
+        if title in ("PROJECT_K // BAR", "PROJECT_K // WALLPAPER", "PROJECT_K // NOTIFY", "PROJECT_K // SWITCH", "PROJECT_K // AVATAR", "PROJECT_K // AGENT HUD") or wclass.lower() == "pk-shelld":
             continue
         ws_obj = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
         ws_id = int(ws_obj.get("id", active_ws_id) or active_ws_id)

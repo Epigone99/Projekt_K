@@ -94,6 +94,13 @@ def _agent_socket_path() -> Path:
     return _runtime_base_dir() / "agent.sock"
 
 
+def _agent_session_path() -> Path:
+    env_p = os.environ.get("PROJECT_K_AGENT_SESSION_PATH", "").strip()
+    if env_p:
+        return Path(os.path.expanduser(env_p)).resolve()
+    return _runtime_base_dir() / "agent_session.json"
+
+
 def _avatar_pos_file() -> Path:
     env_p = os.environ.get("PROJECT_K_AVATAR_POS_PATH", "").strip()
     if env_p:
@@ -593,6 +600,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         self._refresh_connection_badge()
         self._probe_agy_async()
         self._append_system_banner()
+        self._restore_session()
 
     def _save_agent_pos(self) -> None:
         if os.environ.get("PROJECT_K_DRY_RUN") == "1" or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -659,19 +667,70 @@ class AgentWindow(BaseMinimalViewerWindow):
     def _sync_hud_position_to_avatar(self) -> None:
         self._place_agent_window()
 
+    def _keep_resident(self) -> bool:
+        return os.environ.get("PROJECT_K_AGENT_KEEP_RESIDENT") == "1"
+
+    def _save_session(self) -> None:
+        if os.environ.get("PROJECT_K_DRY_RUN") == "1" and not os.environ.get("PROJECT_K_AGENT_SESSION_PATH"):
+            return
+        sp = _agent_session_path()
+        try:
+            recent = [
+                {"role": str(it.get("role") or ""), "text": str(it.get("text") or "")}
+                for it in self.history[-24:]
+                if isinstance(it, dict) and str(it.get("text") or "").strip()
+            ]
+            if not recent:
+                sp.unlink(missing_ok=True)
+                return
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            tmp = sp.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"history": recent}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(sp)
+        except OSError:
+            pass
+
+    def _restore_session(self) -> None:
+        if os.environ.get("PROJECT_K_DRY_RUN") == "1" and not os.environ.get("PROJECT_K_AGENT_SESSION_PATH"):
+            return
+        sp = _agent_session_path()
+        try:
+            if not sp.is_file():
+                return
+            raw = json.loads(sp.read_text(encoding="utf-8"))
+            items = raw.get("history") if isinstance(raw, dict) else None
+            if not isinstance(items, list):
+                return
+            for it in items[-24:]:
+                if not isinstance(it, dict):
+                    continue
+                role = str(it.get("role") or "").strip().lower()
+                text = str(it.get("text") or "").strip()
+                if not text:
+                    continue
+                if role in ("user", "assistant"):
+                    self.history.append({"role": role, "text": text})
+                    self._add_bubble("USER" if role == "user" else "AGENT", text)
+        except Exception:
+            pass
+
     def _on_delete_event(self, *_args: Any) -> bool:
-        if self._ipc_srv is not None and not self._force_window_arg:
-            self._save_agent_pos()
+        self._save_agent_pos()
+        self._save_session()
+        if self._keep_resident() and self._ipc_srv is not None and not self._force_window_arg:
             self.hide()
             return True
+        self._notify_avatar("show")
         return False
 
     def close_viewer(self, force_quit: bool = False) -> None:
-        if not force_quit and self._ipc_srv is not None and not self._force_window_arg:
-            self._save_agent_pos()
+        self._save_agent_pos()
+        self._save_session()
+        if not force_quit and self._keep_resident() and self._ipc_srv is not None and not self._force_window_arg:
             self.hide()
             return
-        self._save_agent_pos()
+        self._notify_avatar("show")
         super().close_viewer()
 
     def _on_hud_mapped(self, *_args: Any) -> bool:
@@ -807,8 +866,12 @@ class AgentWindow(BaseMinimalViewerWindow):
                 conn.sendall(b"OK\n")
                 if cmd == "toggle":
                     if self.get_visible():
-                        self._save_agent_pos()
-                        self.hide()
+                        if self._keep_resident():
+                            self._save_agent_pos()
+                            self._save_session()
+                            self.hide()
+                        else:
+                            GLib.idle_add(lambda: (self.close_viewer(), False)[1])
                     else:
                         self.show()
                         self.present()
@@ -830,8 +893,12 @@ class AgentWindow(BaseMinimalViewerWindow):
                     GLib.timeout_add(35, self._place_agent_window)
                     GLib.idle_add(lambda: (self.toggle_voice_capture(force_start=True), False)[1])
                 elif cmd == "hide":
-                    self._save_agent_pos()
-                    self.hide()
+                    if self._keep_resident():
+                        self._save_agent_pos()
+                        self._save_session()
+                        self.hide()
+                    else:
+                        GLib.idle_add(lambda: (self.close_viewer(), False)[1])
                 elif cmd == "close":
                     self.close_viewer(force_quit=True)
             except OSError:
@@ -1844,9 +1911,20 @@ class AgentWindow(BaseMinimalViewerWindow):
 
     def _clear_chat(self) -> None:
         self.history.clear()
+        if os.environ.get("PROJECT_K_DRY_RUN") != "1" or os.environ.get("PROJECT_K_AGENT_SESSION_PATH"):
+            try:
+                _agent_session_path().unlink(missing_ok=True)
+            except OSError:
+                pass
         for ch in self.chat_box.get_children():
             self.chat_box.remove(ch)
         self._append_system_banner()
+        try:
+            from app.pk_mem import trim_process_memory
+
+            trim_process_memory()
+        except Exception:
+            pass
 
     def _add_bubble(self, role: str, text: str) -> None:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)

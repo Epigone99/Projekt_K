@@ -679,6 +679,7 @@ _TASK_IGNORE_CLASSES = {
     "pk-notify.py",
     "pk-switch.py",
     "pk-avatar.py",
+    "pk-shelld",
     "wofi",
 }
 

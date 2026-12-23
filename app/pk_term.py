@@ -110,7 +110,7 @@ class TerminalWindow(BaseMinimalViewerWindow):
 
         term = Vte.Terminal()
         term.set_size(40, 12)
-        term.set_scrollback_lines(8000)
+        term.set_scrollback_lines(3000)
         term.set_audible_bell(False)
         term.set_font(Pango.FontDescription("Monospace 10"))
         term.set_font_scale(self._font_scale)

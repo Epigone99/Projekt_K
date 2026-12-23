@@ -3141,6 +3141,141 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{idx}: {line.strip()}")
         self.assertEqual(offenders, [], f"Modèles Gemini obsolètes détectés :\n" + "\n".join(offenders))
 
+    def test_ram_optimization_shelld_agent_exit_and_memory_trim(self) -> None:
+        """Garde RAM : pk-shelld C unifié, pk-walld CACHE_CAP 2, agent non-résident, trim_process_memory."""
+        import importlib.util
+        import json
+        import os
+        from unittest import mock
+
+        # 1. Helper mémoire Python
+        from app.pk_mem import trim_process_memory
+
+        self.assertIsInstance(trim_process_memory(), bool)
+
+        # 2. ThemeEngine écrit theme-runtime.conf sans altérer les 7 clés de retour
+        te = ThemeEngine(
+            config_path=self.troot / "cfg_ram.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=self.troot / "exp_ram",
+            dry_run=True,
+        )
+        exported = te.export_system_configs()
+        self.assertEqual(set(exported.keys()), {"kitty", "wofi", "hyprland", "hyprlock", "hud", "zen", "startpage"})
+        rt_conf = self.troot / "exp_ram" / "overlay-os" / "theme-runtime.conf"
+        self.assertTrue(rt_conf.is_file())
+        rt_txt = rt_conf.read_text(encoding="utf-8")
+        for key in ("bg_rgb =", "panel_rgb =", "accent =", "opacity =", "window_rounding =", "rounding_mode ="):
+            self.assertIn(key, rt_txt)
+
+        # 3. Démon C unifié pk-shelld + pk-walld optimisé
+        for c_name in (
+            "shelld.h",
+            "shelld_common.c",
+            "shelld_wall.c",
+            "shelld_fx.c",
+            "shelld_avatar.c",
+            "shelld_notify.c",
+            "shelld_bar.c",
+            "pk-shelld.c",
+        ):
+            self.assertTrue((REPO_ROOT / "native" / c_name).is_file(), f"Missing native/{c_name}")
+
+        walld_txt = (REPO_ROOT / "native" / "pk-walld.c").read_text(encoding="utf-8")
+        self.assertIn("#define CACHE_CAP 2", walld_txt)
+        self.assertIn("malloc_trim(0)", walld_txt)
+        self.assertIn("HIDE", walld_txt)
+
+        swall_txt = (REPO_ROOT / "native" / "shelld_wall.c").read_text(encoding="utf-8")
+        self.assertIn("#define WALL_CACHE_CAP 2", swall_txt)
+        self.assertIn("gdk_pixbuf_new_from_file_at_scale", swall_txt)
+        self.assertIn("wall.sock", swall_txt)
+        self.assertIn("HIDE", swall_txt)
+
+        snotify_txt = (REPO_ROOT / "native" / "shelld_notify.c").read_text(encoding="utf-8")
+        self.assertIn("org.freedesktop.Notifications", snotify_txt)
+        self.assertIn("notify.sock", snotify_txt)
+        self.assertIn("--center-window", snotify_txt)
+
+        savatar_txt = (REPO_ROOT / "native" / "shelld_avatar.c").read_text(encoding="utf-8")
+        self.assertIn("avatar.sock", savatar_txt)
+        self.assertIn("cairo_region_create_rectangle", savatar_txt)
+
+        sfx_txt = (REPO_ROOT / "native" / "shelld_fx.c").read_text(encoding="utf-8")
+        self.assertIn("fx.sock", sfx_txt)
+
+        build_txt = (REPO_ROOT / "native" / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("pk-shelld", build_txt)
+        self.assertIn("gio-2.0", build_txt)
+
+        # 4. Intégration OS : Hyprland, install.sh, pk-hw, pk-bar, pk-switch, pk-power
+        self.assertIn("pk-shelld", (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8"))
+        self.assertIn("pk-shelld", (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8"))
+        self.assertIn("pk-shelld", (REPO_ROOT / "install.sh").read_text(encoding="utf-8"))
+        self.assertIn("pk-shelld", (REPO_ROOT / "overlay-os" / "power" / "pk-power.py").read_text(encoding="utf-8"))
+
+        hw_spec = importlib.util.spec_from_file_location("pk_hw_sh_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
+        assert hw_spec and hw_spec.loader
+        hw_mod = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(hw_mod)
+        self.assertTrue(hw_mod.is_ignorable_overlay_window({"title": "X", "class": "pk-shelld"}))
+
+        bar_spec = importlib.util.spec_from_file_location("pk_bar_sh_t", str(REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py"))
+        assert bar_spec and bar_spec.loader
+        bar_mod = importlib.util.module_from_spec(bar_spec)
+        bar_spec.loader.exec_module(bar_mod)
+        self.assertIn("pk-shelld", bar_mod._TASK_IGNORE_CLASSES)
+
+        # 5. pk-notify.py : actions RPC remove_history & mark_all_read + --center-window
+        n_spec = importlib.util.spec_from_file_location("pk_notify_rpc_t", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py"))
+        assert n_spec and n_spec.loader
+        n_mod = importlib.util.module_from_spec(n_spec)
+        n_spec.loader.exec_module(n_mod)
+        st = n_mod.NotificationStore(state_path=self.troot / "n_rpc.json", persist=False)
+        rec, _ = st.push("Hello", "World", app_name="Test")
+        self.assertEqual(n_mod.handle_notify_rpc({"action": "mark_all_read"}, st), {"ok": True})
+        self.assertEqual(st.status()["unread_count"], 0)
+        res_rm = n_mod.handle_notify_rpc({"action": "remove_history", "id": rec["id"]}, st)
+        self.assertTrue(res_rm["ok"] and res_rm["removed"])
+        self.assertEqual(st.status()["history_count"], 0)
+        self.assertIn("--center-window", (REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py").read_text(encoding="utf-8"))
+
+        # 6. AgentWindow non-résident par défaut + sauvegarde/restauration de session
+        sess_p = self.troot / "agent_session.json"
+        from app.pk_agent import AgentWindow
+
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1", "PROJECT_K_AGENT_SESSION_PATH": str(sess_p)}, clear=False):
+            ag1 = AgentWindow(theme_engine=te, standalone=False)
+            ag1._ipc_srv = object()  # Simule serveur IPC actif
+            self.assertFalse(ag1._keep_resident())
+            ag1.history.append({"role": "user", "text": "bonjour"})
+            ag1.history.append({"role": "assistant", "text": "salut"})
+            # _on_delete_event doit retourner False (fermeture réelle -> libère la RAM) et sauver la session
+            self.assertFalse(ag1._on_delete_event())
+            ag1._ipc_srv = None
+            ag1.destroy()
+            self.assertTrue(sess_p.is_file())
+            saved = json.loads(sess_p.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["history"]), 2)
+
+            ag2 = AgentWindow(theme_engine=te, standalone=False)
+            try:
+                self.assertEqual(len(ag2.history), 2)
+                self.assertEqual(ag2.history[0]["text"], "bonjour")
+                ag2._clear_chat()
+                self.assertFalse(sess_p.exists())
+            finally:
+                ag2.destroy()
+
+        # 7. Terminal scrollback réduit
+        term_txt = (REPO_ROOT / "app" / "pk_term.py").read_text(encoding="utf-8")
+        self.assertIn("set_scrollback_lines(3000)", term_txt)
+
+        # 8. Live USB : liens symboliques Wallpapers + retrait gcc/pkgconf après build
+        usb_txt = (REPO_ROOT / "install" / "usb" / "live-test.sh").read_text(encoding="utf-8")
+        self.assertIn("pacman -Rdd --noconfirm gcc pkgconf", usb_txt)
+        self.assertIn('ln -sfn "$_wf"', usb_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
