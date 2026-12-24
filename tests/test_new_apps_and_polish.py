@@ -3349,7 +3349,7 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         rc = subprocess.run(["bash", "-n", str(fetch_sh)], capture_output=True, text=True).returncode
         self.assertEqual(rc, 0)
         cards = sorted((ff_dir / "tarot").glob("*.png"))
-        self.assertGreaterEqual(len(cards), 4)
+        self.assertGreaterEqual(len(cards), 22)
         from PIL import Image as _PILImage
 
         for cp in cards:
@@ -3360,6 +3360,9 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
                 self.assertEqual(cim.getpixel((0, cim.height - 1))[3], 0, f"{cp.name} coin bas-gauche non transparent")
                 self.assertEqual(cim.getpixel((cim.width - 1, cim.height - 1))[3], 0, f"{cp.name} coin bas-droit non transparent")
                 self.assertEqual(cim.getpixel((cim.width // 2, cim.height // 2))[3], 255, f"{cp.name} centre doit rester opaque")
+                ab = cim.getchannel("A").tobytes()
+                semi_ratio = sum(1 for v in ab if 1 <= v <= 180) / float(len(ab))
+                self.assertLess(semi_ratio, 0.06, f"{cp.name} halo semi-transparent trop large ({semi_ratio:.2%})")
 
         # 8. Lanceurs pk-shelld durcis + pkctl exécutable + build natif VM
         pkctl_path = REPO_ROOT / "pkctl"
