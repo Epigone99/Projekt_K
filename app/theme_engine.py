@@ -1477,6 +1477,13 @@ window {{
     background-color: rgba({pr}, {pgr}, {pb}, {input_alpha:.2f});
     box-shadow: none;
 }}
+#input:focus {{
+    border: {border_w}px solid rgba({ar}, {ag}, {ab}, 0.52);
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, {min(0.95, input_alpha + 0.12):.2f});
+    box-shadow: none;
+    outline: none;
+}}
 #input image {{
     color: {c['fg_muted']};
     margin-right: 6px;
@@ -1488,13 +1495,16 @@ window {{
     border-radius: {entry_rad}px;
     background-color: transparent;
     box-shadow: none;
+    outline: none;
 }}
 #entry:selected {{
+    background-image: none;
     background-color: rgba({ar}, {ag}, {ab}, 0.90);
     border: {border_w}px solid rgba({ar}, {ag}, {ab}, 0.95);
     border-radius: {entry_rad}px;
     color: {sel_text_color};
     box-shadow: none;
+    outline: none;
 }}
 #img {{
     margin-right: 8px;
@@ -1506,6 +1516,7 @@ window {{
     background-color: transparent;
     color: {c['fg']};
 }}
+#entry:selected #text,
 #text:selected {{
     background-color: transparent;
     color: {sel_text_color};
@@ -1558,8 +1569,10 @@ decoration {{
         gtk_dir.mkdir(parents=True, exist_ok=True)
         gtk_css_path = gtk_dir / "gtk.css"
         gtk_css_content = f"""/* Project_K — GTK3 Dialogs & FileChooser ({theme['name']}) */
-window.background,
 dialog,
+dialog.background,
+messagedialog,
+messagedialog.background,
 filechooser,
 filechooser > box,
 filechooserwidget {{
@@ -1567,37 +1580,38 @@ filechooserwidget {{
     color: {c['fg']};
     border-color: rgba({ar}, {ag}, {ab}, 0.36);
 }}
-notebook,
-notebook > stack,
-notebook > stack:not(:only-child) {{
+dialog notebook,
+dialog notebook > stack,
+dialog notebook > stack:not(:only-child) {{
     background-image: none;
     background-color: rgba({pr}, {pgr}, {pb}, 0.88);
     color: {c['fg']};
     border: none;
 }}
-notebook > header {{
+dialog notebook > header {{
     background-image: none;
     background-color: rgba({pr}, {pgr}, {pb}, 0.94);
     border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
 }}
-notebook > header > tabs > tab {{
+dialog notebook > header > tabs > tab {{
     background-image: none;
     background-color: transparent;
     color: {c['fg_muted']};
     border: none;
     padding: 5px 10px;
 }}
-notebook > header > tabs > tab:checked {{
+dialog notebook > header > tabs > tab:checked {{
     color: {c['accent']};
     border-bottom: 2px solid {c['accent']};
 }}
-list, list row, flowbox, flowboxchild {{
+dialog list, dialog list row {{
     background-image: none;
     background-color: transparent;
     color: {c['fg']};
     border: none;
 }}
-entry, searchentry, spinbutton {{
+dialog entry, dialog searchentry, dialog spinbutton,
+filechooser entry, filechooser searchentry {{
     background-image: none;
     background-color: rgba(0, 0, 0, 0.34);
     color: {c['fg']};
@@ -1605,25 +1619,25 @@ entry, searchentry, spinbutton {{
     border-radius: {max(3, radius)}px;
     box-shadow: none;
 }}
-textview, textview text {{
+dialog textview, dialog textview text {{
     background-color: transparent;
     color: {c['fg']};
 }}
-menu, popover, popover.background {{
+dialog menu, dialog popover, dialog popover.background {{
     background-image: none;
     background-color: rgba({pr}, {pgr}, {pb}, 0.95);
     color: {c['fg']};
     border: 1px solid rgba({ar}, {ag}, {ab}, 0.24);
 }}
-menuitem, menuitem:hover {{
+dialog menuitem, dialog menuitem:hover {{
     background-image: none;
     color: {c['fg']};
 }}
-menuitem:hover {{
+dialog menuitem:hover {{
     background-color: rgba({ar}, {ag}, {ab}, 0.16);
     color: {c['accent']};
 }}
-calendar, calendar.view, calendar.header {{
+dialog calendar, dialog calendar.view, dialog calendar.header {{
     background-image: none;
     background-color: rgba({pr}, {pgr}, {pb}, 0.92);
     color: {c['fg']};
@@ -1671,7 +1685,8 @@ dialog button.suggested-action {{
     color: {c['fg']};
     border-radius: {max(3, radius)}px;
 }}
-scrollbar slider {{
+dialog scrollbar slider,
+filechooser scrollbar slider {{
     min-width: 3px;
     min-height: 3px;
     border-radius: 2px;
@@ -1679,13 +1694,20 @@ scrollbar slider {{
 }}
 """
         gtk_css_path.write_text(gtk_css_content, encoding="utf-8")
-        if not self.dry_run:
-            home_gtk_css = Path.home() / ".config" / "gtk-3.0" / "gtk.css"
-            try:
-                if home_gtk_css.parent.is_dir() and home_gtk_css.resolve() != gtk_css_path.resolve():
-                    home_gtk_css.write_text(gtk_css_content, encoding="utf-8")
-            except OSError:
-                pass
+        if not self.dry_run and not os.environ.get("PROJECT_K_EXPORT_ROOT"):
+            home_cfg = Path.home() / ".config"
+            for dst_p in (
+                home_cfg / "gtk-3.0" / "gtk.css",
+                home_cfg / "project_k" / "overlay-os" / "gtk-3.0" / "gtk.css",
+            ):
+                try:
+                    if not dst_p.parent.is_dir():
+                        continue
+                    if dst_p.resolve() == gtk_css_path.resolve():
+                        continue
+                    dst_p.write_text(gtk_css_content, encoding="utf-8")
+                except OSError:
+                    pass
 
         # 4. Hyprlock Theme Colors
         lock_dir = self.export_root / "overlay-os" / "lock"

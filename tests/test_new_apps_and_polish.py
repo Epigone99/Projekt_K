@@ -4108,6 +4108,84 @@ Install Reason  : Installed as a dependency for another package
             self.assertLess(pure_w / tot, 0.02)
             self.assertLess(lgray / tot, 0.04)
 
+    def test_gtk3_export_does_not_clobber_wofi_selection_and_style(self) -> None:
+        import re
+
+        exp_root = self.troot / "exp_wofi_gtk"
+        te = ThemeEngine(
+            config_path=self.troot / "wofi_cfg.json",
+            themes_dir=REPO_ROOT / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.export_system_configs()
+        gtk_css = (exp_root / "overlay-os" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+        wofi_css = (exp_root / "overlay-os" / "wofi" / "style.css").read_text(encoding="utf-8")
+
+        gtk_no_comments = re.sub(r"/\*.*?\*/", "", gtk_css, flags=re.S)
+        for match in re.finditer(r"([^{}]+)\{", gtk_no_comments):
+            sel_group = match.group(1).strip()
+            if not sel_group:
+                continue
+            for sel in sel_group.split(","):
+                s = sel.strip()
+                self.assertTrue(
+                    s.startswith(("dialog", "messagedialog", "filechooser")),
+                    f"Unscoped selector in exported gtk-3.0/gtk.css would leak into Wofi: {s!r}",
+                )
+
+        for needle in ("#input:focus", "#entry:selected", "background-image: none;", "#entry:selected #text"):
+            self.assertIn(needle, wofi_css, f"Missing Wofi CSS rule: {needle}")
+
+        scr = Gdk.Screen.get_default()
+        self.assertIsNotNone(scr)
+        prov_user = Gtk.CssProvider()
+        prov_user.load_from_data(gtk_css.encode("utf-8"))
+        prov_app = Gtk.CssProvider()
+        prov_app.load_from_data(wofi_css.encode("utf-8"))
+        Gtk.StyleContext.add_provider_for_screen(scr, prov_user, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        Gtk.StyleContext.add_provider_for_screen(scr, prov_app, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        w = None
+        try:
+            w = Gtk.Window()
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            outer.set_name("outer-box")
+            inp = Gtk.Entry()
+            inp.set_name("input")
+            fb = Gtk.FlowBox()
+            fb.set_name("inner-box")
+            child = Gtk.FlowBoxChild()
+            child.set_name("entry")
+            lbl = Gtk.Label(label="Terminal")
+            lbl.set_name("text")
+            child.add(lbl)
+            fb.add(child)
+            outer.pack_start(inp, False, False, 0)
+            outer.pack_start(fb, True, True, 0)
+            w.add(outer)
+            w.show_all()
+            fb.select_child(child)
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+
+            bg = child.get_style_context().get_background_color(Gtk.StateFlags.SELECTED)
+            self.assertGreaterEqual(bg.alpha, 0.80, f"Wofi #entry:selected background clobbered: {bg}")
+            fg = lbl.get_style_context().get_color(Gtk.StateFlags.SELECTED)
+            bg_lum = bg.red * 0.299 + bg.green * 0.587 + bg.blue * 0.114
+            fg_lum = fg.red * 0.299 + fg.green * 0.587 + fg.blue * 0.114
+            self.assertGreaterEqual(
+                abs(bg_lum - fg_lum),
+                0.45,
+                f"Low contrast on Wofi selected label: bg={bg}, fg={fg}",
+            )
+            inp_rad = inp.get_style_context().get_property("border-radius", Gtk.StateFlags.NORMAL)
+            self.assertGreaterEqual(inp_rad, 8, f"Wofi #input border-radius clobbered: {inp_rad}")
+        finally:
+            if w is not None:
+                w.destroy()
+            Gtk.StyleContext.remove_provider_for_screen(scr, prov_app)
+            Gtk.StyleContext.remove_provider_for_screen(scr, prov_user)
+
 
 if __name__ == "__main__":
     unittest.main()
