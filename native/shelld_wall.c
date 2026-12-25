@@ -12,14 +12,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define WALL_CACHE_CAP 2
 #define WALL_FADE_MS 100.0
 #define WALL_EVICT_DELAY_MS 45000
+
+enum WallFx {
+    WALL_FX_NONE  = 0,
+    WALL_FX_FADE  = 1,
+    WALL_FX_OUTER = 2,
+    WALL_FX_GROW  = 3,
+    WALL_FX_WIPE  = 4
+};
 
 typedef struct {
     char path[512];
@@ -36,6 +49,8 @@ typedef struct {
     time_t mtime;
     int width;
     int height;
+    int fx;
+    double duration_ms;
     cairo_surface_t *surf;
 } WallDecodeJob;
 
@@ -50,6 +65,8 @@ static cairo_surface_t *g_curr_surf = NULL;
 static char g_curr_path[512] = {0};
 static int g_solid_black = 0;
 static gint64 g_fade_start_us = 0;
+static int g_fx_type = WALL_FX_FADE;
+static double g_fx_duration_ms = WALL_FADE_MS;
 static guint g_fade_timer_id = 0;
 static guint g_evict_timer_id = 0;
 static int g_mon_w = 1440;
@@ -59,6 +76,56 @@ static int g_last_ws_id = 0;
 static int g_sock_fd = -1;
 static guint g_sock_watch = 0;
 static char g_sock_path[108] = {0};
+
+static int parse_fx_name(const char *s) {
+    if (!s || !*s) return -1;
+    if (strcasecmp(s, "none") == 0)  return WALL_FX_NONE;
+    if (strcasecmp(s, "fade") == 0)  return WALL_FX_FADE;
+    if (strcasecmp(s, "outer") == 0) return WALL_FX_OUTER;
+    if (strcasecmp(s, "grow") == 0)  return WALL_FX_GROW;
+    if (strcasecmp(s, "wipe") == 0)  return WALL_FX_WIPE;
+    return -1;
+}
+
+static int parse_set_fx_cmd(const char *raw, int *out_fx, double *out_ms, char *out_path, size_t out_cap) {
+    if (!raw || !out_path || out_cap < 2) return 0;
+    const char *p = raw;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "SET_FX", 6) != 0) return 0;
+    p += 6;
+    if (*p != ' ' && *p != '\t') return 0;
+    while (*p == ' ' || *p == '\t') p++;
+
+    char fx_buf[32];
+    size_t fi = 0;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && fi + 1 < sizeof(fx_buf)) {
+        fx_buf[fi++] = *p++;
+    }
+    fx_buf[fi] = '\0';
+    int fx = parse_fx_name(fx_buf);
+    if (fx < 0) return 0;
+
+    while (*p == ' ' || *p == '\t') p++;
+    char *endptr = NULL;
+    double ms = strtod(p, &endptr);
+    if (endptr == p) return 0;
+    p = endptr;
+    if (ms < 0.0) ms = 0.0;
+    if (ms > 3000.0) ms = 3000.0;
+
+    while (*p == ' ' || *p == '\t') p++;
+    const char *start = p;
+    while (*p && *p != '\r' && *p != '\n') p++;
+    size_t n = (size_t)(p - start);
+    while (n > 0 && (start[n - 1] == ' ' || start[n - 1] == '\t')) n--;
+    if (n == 0 || n >= out_cap) return 0;
+
+    memcpy(out_path, start, n);
+    out_path[n] = '\0';
+    if (out_fx) *out_fx = fx;
+    if (out_ms) *out_ms = ms;
+    return 1;
+}
 
 static int parse_set_cmd(const char *raw, char *out_path, size_t out_cap) {
     if (!raw || !out_path || out_cap < 2) return 0;
@@ -203,7 +270,7 @@ static void cache_insert_surface(const char *path, time_t mtime, int target_w, i
     g_cache[slot].stamp = g_stamp_seq++;
 }
 
-static void apply_ready_surface(const char *path, cairo_surface_t *next) {
+static void apply_ready_surface(const char *path, cairo_surface_t *next, int fx, double duration_ms) {
     if (!next || !path) return;
     if (g_prev_surf) {
         cairo_surface_destroy(g_prev_surf);
@@ -217,6 +284,23 @@ static void apply_ready_surface(const char *path, cairo_surface_t *next) {
     g_curr_surf = cairo_surface_reference(next);
     snprintf(g_curr_path, sizeof(g_curr_path), "%s", path);
 
+    if (fx < WALL_FX_NONE || fx > WALL_FX_WIPE) fx = WALL_FX_FADE;
+    double dur = (duration_ms < 0.0) ? 0.0 : (duration_ms > 3000.0 ? 3000.0 : duration_ms);
+    if (fx == WALL_FX_NONE || dur <= 0.0) {
+        if (g_fade_timer_id) { g_source_remove(g_fade_timer_id); g_fade_timer_id = 0; }
+        g_fade_start_us = 0;
+        g_fx_type = WALL_FX_NONE;
+        g_fx_duration_ms = 0.0;
+        if (g_prev_surf) { cairo_surface_destroy(g_prev_surf); g_prev_surf = NULL; }
+        if (g_win && !gtk_widget_get_visible(g_win)) gtk_widget_show_all(g_win);
+        if (g_evict_timer_id) g_source_remove(g_evict_timer_id);
+        g_evict_timer_id = g_timeout_add(WALL_EVICT_DELAY_MS, on_evict_timer, NULL);
+        if (g_area) gtk_widget_queue_draw(g_area);
+        return;
+    }
+
+    g_fx_type = fx;
+    g_fx_duration_ms = dur;
     if (g_win && !gtk_widget_get_visible(g_win)) gtk_widget_show_all(g_win);
     if (g_prev_surf) {
         g_fade_start_us = g_get_monotonic_time();
@@ -238,7 +322,7 @@ static gboolean on_wall_decoded_idle(gpointer data) {
     if (job->surf) {
         if (job->gen == cur_gen && !g_solid_black) {
             cache_insert_surface(job->path, job->mtime, job->width, job->height, job->surf);
-            apply_ready_surface(job->path, job->surf);
+            apply_ready_surface(job->path, job->surf, job->fx, job->duration_ms);
         }
         cairo_surface_destroy(job->surf);
     }
@@ -267,7 +351,7 @@ static gpointer wall_decode_thread(gpointer data) {
 static gboolean on_fade_tick(gpointer data) {
     (void)data;
     double elapsed_ms = (double)(g_get_monotonic_time() - g_fade_start_us) / 1000.0;
-    if (elapsed_ms >= WALL_FADE_MS) {
+    if (g_fx_duration_ms <= 0.0 || elapsed_ms >= g_fx_duration_ms) {
         g_fade_timer_id = 0;
         g_fade_start_us = 0;
         if (g_prev_surf) {
@@ -284,7 +368,7 @@ static gboolean on_fade_tick(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-int shelld_wall_set_path(const char *path) {
+int shelld_wall_set_path_fx(const char *path, int fx, double duration_ms) {
     if (!path || !*path) return 0;
     g_solid_black = 0;
     if (g_win && !gtk_widget_get_visible(g_win)) gtk_widget_show_all(g_win);
@@ -302,7 +386,7 @@ int shelld_wall_set_path(const char *path) {
     cairo_surface_t *cached = lookup_cached_surface(path, tw, th, &mt);
     if (cached) {
         g_atomic_int_inc(&g_load_gen);
-        apply_ready_surface(path, cached);
+        apply_ready_surface(path, cached, fx, duration_ms);
         return 1;
     }
     if (access(path, R_OK) != 0) return 0;
@@ -314,6 +398,8 @@ int shelld_wall_set_path(const char *path) {
     job->mtime = mt;
     job->width = tw;
     job->height = th;
+    job->fx = fx;
+    job->duration_ms = duration_ms;
     GThread *th_dec = g_thread_new("pk-wall-dec", wall_decode_thread, job);
     if (th_dec) {
         g_thread_unref(th_dec);
@@ -326,10 +412,14 @@ int shelld_wall_set_path(const char *path) {
     g_free(job);
     if (!surf) return 0;
     cache_insert_surface(path, mt, tw, th, surf);
-    apply_ready_surface(path, surf);
+    apply_ready_surface(path, surf, fx, duration_ms);
     cairo_surface_destroy(surf);
     shelld_trim_memory();
     return 1;
+}
+
+int shelld_wall_set_path(const char *path) {
+    return shelld_wall_set_path_fx(path, WALL_FX_FADE, WALL_FADE_MS);
 }
 
 void shelld_wall_hide(void) {
@@ -492,16 +582,68 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
         return FALSE;
     }
 
-    if (g_prev_surf && g_fade_start_us > 0) {
+    if (g_prev_surf && g_fade_start_us > 0 && g_fx_duration_ms > 0.0 && g_fx_type != WALL_FX_NONE) {
         double elapsed_ms = (double)(g_get_monotonic_time() - g_fade_start_us) / 1000.0;
-        double t = fmax(0.0, fmin(1.0, elapsed_ms / WALL_FADE_MS));
-        double alpha = 1.0 - pow(1.0 - t, 3.0);
+        double t = fmax(0.0, fmin(1.0, elapsed_ms / g_fx_duration_ms));
+        double e = 1.0 - pow(1.0 - t, 3.0);
+        double dw = (double)w;
+        double dh = (double)h;
+
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
         cairo_set_source_surface(cr, g_prev_surf, 0.0, 0.0);
         cairo_paint(cr);
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-        cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-        cairo_paint_with_alpha(cr, alpha);
+
+        if (g_fx_type == WALL_FX_OUTER) {
+            double max_r = hypot(dw * 0.5, dh * 0.5);
+            double r = e * max_r;
+            cairo_save(cr);
+            cairo_arc(cr, dw * 0.5, dh * 0.5, r, 0.0, 2.0 * M_PI);
+            cairo_clip(cr);
+            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+            if (t > 0.0 && t < 1.0) {
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35 * (1.0 - e));
+                cairo_set_line_width(cr, 1.0);
+                cairo_arc(cr, dw * 0.5, dh * 0.5, r, 0.0, 2.0 * M_PI);
+                cairo_stroke(cr);
+            }
+        } else if (g_fx_type == WALL_FX_GROW) {
+            double sc = 1.06 - 0.06 * e;
+            double cx = dw * 0.5;
+            double cy = dh * 0.5;
+            cairo_save(cr);
+            cairo_translate(cr, cx, cy);
+            cairo_scale(cr, sc, sc);
+            cairo_translate(cr, -cx, -cy);
+            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
+            cairo_paint_with_alpha(cr, e);
+            cairo_restore(cr);
+        } else if (g_fx_type == WALL_FX_WIPE) {
+            double slant = dh * 0.22;
+            double edge_x = e * (dw + slant);
+            cairo_save(cr);
+            cairo_move_to(cr, -slant, 0.0);
+            cairo_line_to(cr, edge_x, 0.0);
+            cairo_line_to(cr, edge_x - slant, dh);
+            cairo_line_to(cr, -slant, dh);
+            cairo_close_path(cr);
+            cairo_clip(cr);
+            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+            if (t > 0.0 && t < 1.0) {
+                cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35 * (1.0 - e));
+                cairo_set_line_width(cr, 1.0);
+                cairo_move_to(cr, edge_x, 0.0);
+                cairo_line_to(cr, edge_x - slant, dh);
+                cairo_stroke(cr);
+            }
+        } else {
+            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
+            cairo_paint_with_alpha(cr, e);
+        }
     } else {
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
         cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
@@ -527,6 +669,16 @@ static gboolean on_sock_accept(GIOChannel *src, GIOCondition cond, gpointer data
             } else if (strncmp(buf, "HIDE", 4) == 0) {
                 shelld_wall_hide();
                 (void)!write(cfd, "OK\n", 3);
+            } else if (strncmp(buf, "SET_FX", 6) == 0 && (buf[6] == ' ' || buf[6] == '\t')) {
+                char path_buf[512];
+                int fx = WALL_FX_FADE;
+                double ms = WALL_FADE_MS;
+                if (parse_set_fx_cmd(buf, &fx, &ms, path_buf, sizeof(path_buf)) &&
+                    shelld_wall_set_path_fx(path_buf, fx, ms)) {
+                    (void)!write(cfd, "OK\n", 3);
+                } else {
+                    (void)!write(cfd, "ERR\n", 4);
+                }
             } else {
                 char path_buf[512];
                 if (parse_set_cmd(buf, path_buf, sizeof(path_buf)) && shelld_wall_set_path(path_buf)) {
@@ -589,9 +741,16 @@ void shelld_wall_cleanup(void) {
 
 int shelld_wall_self_test(void) {
     char out[512];
+    int fx = -1;
+    double ms = -1.0;
     if (!parse_set_cmd("SET /tmp/demo.png\n", out, sizeof(out))) return 1;
     if (strcmp(out, "/tmp/demo.png") != 0) return 2;
     if (parse_set_cmd("HIDE\n", out, sizeof(out))) return 3;
     if (WALL_CACHE_CAP != 2) return 4;
+    if (!parse_set_fx_cmd("SET_FX outer 450 /tmp/with space/wall.png\n", &fx, &ms, out, sizeof(out))) return 5;
+    if (fx != WALL_FX_OUTER) return 6;
+    if (fabs(ms - 450.0) > 0.01) return 7;
+    if (strcmp(out, "/tmp/with space/wall.png") != 0) return 8;
+    if (parse_set_fx_cmd("SET_FX wipe 200   \n", &fx, &ms, out, sizeof(out))) return 9;
     return 0;
 }

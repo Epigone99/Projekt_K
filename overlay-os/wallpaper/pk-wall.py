@@ -504,11 +504,43 @@ def dissolve_wallpaper_folder(
     return save_wallpaper_libraries(libs, act, per_ws, cfg_path=cfg_path)
 
 
+def detect_active_workspace() -> int:
+    """Détecte l'ID du bureau actif via le socket UNIX Hyprland (repli 1 ; 1 en DRY_RUN)."""
+    if os.environ.get("PROJECT_K_DRY_RUN") == "1":
+        return 1
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+    if sig:
+        xdg = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}").strip()
+        for base in (Path(xdg) / "hypr" / sig, Path("/tmp/hypr") / sig):
+            spath = base / ".socket.sock"
+            if spath.exists():
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(0.15)
+                        s.connect(str(spath))
+                        s.sendall(b"j/activeworkspace")
+                        chunks: List[bytes] = []
+                        while True:
+                            part = s.recv(4096)
+                            if not part:
+                                break
+                            chunks.append(part)
+                    data = json.loads(b"".join(chunks).decode("utf-8", errors="ignore") or "{}")
+                    ws_id = int(data.get("id") or 1)
+                    if ws_id > 0:
+                        return ws_id
+                except Exception:
+                    pass
+    return 1
+
+
 def activate_wallpaper_folder(
     folder_name: str,
     ws_id: int = 1,
     cfg_path: Path = WALL_CFG_PATH,
     dry_run: bool = False,
+    transition: str = "",
+    duration_ms: int = 0,
 ) -> Optional[str]:
     """Active un dossier comme fond d'écran multi-bureaux (B1, B2… puis répétition)."""
     cur = load_wallpaper_config(cfg_path)
@@ -517,7 +549,14 @@ def activate_wallpaper_folder(
     if fname not in libs or not libs[fname]:
         return None
     save_wallpaper_libraries(libs, fname, True, cfg_path=cfg_path)
-    return apply_workspace_wallpaper(ws_id, cfg_path=cfg_path, dry_run=dry_run, force=True)
+    return apply_workspace_wallpaper(
+        ws_id,
+        cfg_path=cfg_path,
+        dry_run=dry_run,
+        force=True,
+        transition=transition,
+        duration_ms=duration_ms,
+    )
 
 
 def fit_wallpaper_for_monitor(src: Path, width: Optional[int] = None, height: Optional[int] = None) -> Path:
@@ -632,21 +671,39 @@ def _walld_sock_path() -> Path:
     return base / "project_k" / "wall.sock"
 
 
-def _send_walld_set(image_path: Path, sock_path: Optional[Path] = None, timeout: float = 0.25) -> bool:
+VALID_TRANSITIONS = ("none", "fade", "outer", "grow", "wipe")
+
+
+def _send_walld_set(
+    image_path: Path,
+    sock_path: Optional[Path] = None,
+    timeout: float = 0.25,
+    transition: str = "",
+    duration_ms: int = 0,
+) -> bool:
     import socket as _socket
 
     sp = sock_path or _walld_sock_path()
     if not sp.exists():
         return False
-    try:
-        with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
-            s.connect(str(sp))
-            s.sendall(f"SET {image_path}\n".encode("utf-8"))
-            rep = s.recv(64).decode("utf-8", errors="ignore").strip().upper()
-        return rep == "OK"
-    except OSError:
-        return False
+    fx = (transition or "").strip().lower()
+    if fx in VALID_TRANSITIONS:
+        dur = max(0, min(3000, int(duration_ms or (0 if fx == "none" else 450))))
+        cmds = [f"SET_FX {fx} {dur} {image_path}\n", f"SET {image_path}\n"]
+    else:
+        cmds = [f"SET {image_path}\n"]
+    for payload in cmds:
+        try:
+            with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as s:
+                s.settimeout(timeout)
+                s.connect(str(sp))
+                s.sendall(payload.encode("utf-8"))
+                rep = s.recv(64).decode("utf-8", errors="ignore").strip().upper()
+            if rep == "OK":
+                return True
+        except OSError:
+            return False
+    return False
 
 
 def _send_walld_hide(sock_path: Optional[Path] = None, timeout: float = 0.25) -> bool:
@@ -666,11 +723,16 @@ def _send_walld_hide(sock_path: Optional[Path] = None, timeout: float = 0.25) ->
         return False
 
 
-def _ensure_walld_and_set(image_path: Path, detach_kw: Dict[str, Any]) -> bool:
-    """Envoie `SET` au démon persistant `pk-walld` (0-flicker, cache RAM) ou le lance si compilé."""
+def _ensure_walld_and_set(
+    image_path: Path,
+    detach_kw: Dict[str, Any],
+    transition: str = "",
+    duration_ms: int = 0,
+) -> bool:
+    """Envoie `SET_FX`/`SET` au démon persistant `pk-walld` (0-flicker, cache RAM) ou le lance si compilé."""
     import time as _time
 
-    if _send_walld_set(image_path):
+    if _send_walld_set(image_path, transition=transition, duration_ms=duration_ms):
         return True
     wbin = _walld_bin()
     if not wbin.is_file() or not os.access(wbin, os.X_OK):
@@ -682,7 +744,7 @@ def _ensure_walld_and_set(image_path: Path, detach_kw: Dict[str, Any]) -> bool:
     sp = _walld_sock_path()
     deadline = _time.monotonic() + 0.8
     while _time.monotonic() < deadline:
-        if sp.exists() and _send_walld_set(image_path):
+        if sp.exists() and _send_walld_set(image_path, transition=transition, duration_ms=duration_ms):
             return True
         _time.sleep(0.03)
     return sp.exists()
@@ -736,6 +798,8 @@ def apply_workspace_wallpaper(
     cfg_path: Path = WALL_CFG_PATH,
     dry_run: bool = False,
     force: bool = False,
+    transition: str = "",
+    duration_ms: int = 0,
 ) -> Optional[str]:
     """Bascule vers le fond du bureau `ws_id` sans flash ni scintillement (verrou flock + contrôle d'obsolescence + j/layers)."""
     cfg = load_wallpaper_config(cfg_path)
@@ -778,7 +842,7 @@ def apply_workspace_wallpaper(
         if _is_ws_request_stale(ws_id, force=force):
             return None
 
-        used_walld = _ensure_walld_and_set(fitted, detach_kw)
+        used_walld = _ensure_walld_and_set(fitted, detach_kw, transition=transition, duration_ms=duration_ms)
         if used_walld:
             subprocess.run(["pkill", "-x", "swaybg"], capture_output=True)
             if force:
@@ -1219,10 +1283,12 @@ def apply_wallpaper(
     image_path: Optional[str] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
+    transition: str = "",
+    duration_ms: int = 0,
 ) -> None:
     cfg = load_wallpaper_config()
     if mode is None and image_path is None and cfg.get("per_workspace") and pick_workspace_wallpaper(1, cfg) is not None:
-        apply_workspace_wallpaper(1, force=True)
+        apply_workspace_wallpaper(1, force=True, transition=transition, duration_ms=duration_ms)
         return
     try:
         (Path.home() / ".cache" / "project_k" / "last_ws_wall").unlink(missing_ok=True)
@@ -1282,11 +1348,11 @@ def apply_wallpaper(
 
     if m == "image" and p and target is not None and target.exists():
         fitted = fit_wallpaper_for_monitor(target, width, height)
-        if _ensure_walld_and_set(fitted, detach_kw):
+        if _ensure_walld_and_set(fitted, detach_kw, transition=transition, duration_ms=duration_ms):
             subprocess.run(["pkill", "-x", "swaybg"], capture_output=True)
             return
     elif target is not None and target.exists():
-        if _ensure_walld_and_set(target, detach_kw):
+        if _ensure_walld_and_set(target, detach_kw, transition=transition, duration_ms=duration_ms):
             subprocess.run(["pkill", "-x", "swaybg"], capture_output=True)
             return
 

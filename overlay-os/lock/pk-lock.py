@@ -361,16 +361,6 @@ class LockScreenWindow(Gtk.Window):
         outer.set_margin_bottom(34)
         self.add(outer)
 
-        # Télémétrie supérieure discrète
-        hud_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lbl_sys = Gtk.Label(label="01 // PROJECT_K", xalign=0)
-        lbl_sys.get_style_context().add_class("pk-lock-sub")
-        lbl_sec = Gtk.Label(label="◈  LOCKED", xalign=1)
-        lbl_sec.get_style_context().add_class("pk-lock-badge")
-        hud_top.pack_start(lbl_sys, True, True, 0)
-        hud_top.pack_end(lbl_sec, False, False, 0)
-        outer.pack_start(hud_top, False, False, 0)
-
         # Colonne éditoriale asymétrique alignée à gauche (laisse les 65 % droits au fond d'écran)
         left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         left_col.set_valign(Gtk.Align.CENTER)
@@ -424,16 +414,6 @@ class LockScreenWindow(Gtk.Window):
         self.lbl_msg.set_margin_top(8)
         self.lbl_msg.get_style_context().add_class("pk-lock-sub")
         left_col.pack_start(self.lbl_msg, False, False, 0)
-
-        # Télémétrie inférieure discrète
-        hud_bot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        lbl_u = Gtk.Label(label=f"{self.user.upper()}  ·  HYPRLAND", xalign=0)
-        lbl_u.get_style_context().add_class("pk-lock-sub")
-        lbl_hint = Gtk.Label(label="ENTER UNLOCK  ·  ESC CLEAR", xalign=1)
-        lbl_hint.get_style_context().add_class("pk-lock-sub")
-        hud_bot.pack_start(lbl_u, True, True, 0)
-        hud_bot.pack_end(lbl_hint, False, False, 0)
-        outer.pack_end(hud_bot, False, False, 0)
 
     def _on_draw(self, _w: Any, cr: cairo.Context) -> bool:
         t = self.te.get_active_theme()
@@ -519,7 +499,7 @@ class LockScreenWindow(Gtk.Window):
         except OSError:
             pass
         if shutil.which("pkill"):
-            for pat in ("[p]k-switch\\.py", "[p]k-hud\\.py"):
+            for pat in ("[p]k-switch\\.py", "[p]k-hud\\.py", "[p]k-wallpicker\\.py"):
                 subprocess.run(["pkill", "-f", pat], capture_output=True)
             subprocess.run(["pkill", "-x", "wofi"], capture_output=True)
         set_hypr_lock_submap(True)

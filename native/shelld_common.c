@@ -165,7 +165,8 @@ void shelld_resolve_pkctl(char *out, size_t cap) {
 
 const char *shelld_subcmd_relpath(const char *subcmd) {
     if (!subcmd || !*subcmd) return NULL;
-    if (strcmp(subcmd, "settings") == 0)  return "overlay-os/settings/pk-settings.py";
+    if (strcmp(subcmd, "settings") == 0)   return "overlay-os/settings/pk-settings.py";
+    if (strcmp(subcmd, "wallpicker") == 0) return "overlay-os/wallpaper/pk-wallpicker.py";
     if (strcmp(subcmd, "audio") == 0)     return "overlay-os/audio/pk-audio.py";
     if (strcmp(subcmd, "clock") == 0)     return "app/pk_clock.py";
     if (strcmp(subcmd, "perf") == 0)      return "app/pk_perf.py";

@@ -101,6 +101,7 @@ int  shelld_common_self_test(void);
 /* ── shelld_wall.c ───────────────────────────────────────────────────── */
 int  shelld_wall_init(void);
 int  shelld_wall_set_path(const char *path);
+int  shelld_wall_set_path_fx(const char *path, int fx, double duration_ms);
 int  shelld_wall_apply_workspace(int ws_id);
 void shelld_wall_hide(void);
 void shelld_wall_cleanup(void);

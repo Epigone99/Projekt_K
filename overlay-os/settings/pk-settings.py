@@ -1298,24 +1298,31 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self._wall_btns: Dict[str, Gtk.Button] = {}
 
         wall_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        b_add_img = Gtk.Button(label="+ Ajouter une image...")
+        b_add_img = Gtk.Button(label="+ Image")
+        b_add_img.set_tooltip_text("Importer une image dans la galerie de fonds d'écran")
         b_add_img.get_style_context().add_class("pk-tag-active")
         b_add_img.connect("clicked", lambda *_: self._choose_wallpaper_image())
         self._wall_btns["image"] = b_add_img
         wall_hdr.pack_start(b_add_img, False, False, 0)
 
-        b_add_vid = Gtk.Button(label="+ Vidéo / GIF...")
+        b_add_vid = Gtk.Button(label="+ Vidéo / GIF")
         b_add_vid.get_style_context().add_class("pk-tag")
         b_add_vid.connect("clicked", lambda *_: self._choose_wallpaper_video())
         self._wall_btns["video"] = b_add_vid
         wall_hdr.pack_start(b_add_vid, False, False, 0)
 
-        b_adapt = Gtk.Button(label="◈ Adapter maintenant")
+        b_adapt = Gtk.Button(label="◈ Adapter")
         b_adapt.get_style_context().add_class("pk-tag")
         b_adapt.set_tooltip_text("Extrait la couleur dominante du fond actif pour teinter le thème")
         b_adapt.connect("clicked", lambda *_: self._adapt_accent_to_wallpaper())
         wall_hdr.pack_end(b_adapt, False, False, 0)
         c_wall.pack_start(wall_hdr, False, False, 0)
+
+        b_picker = Gtk.Button(label="◫ Carrousel thèmes & fonds  (Super+W)")
+        b_picker.get_style_context().add_class("pk-tag")
+        b_picker.set_tooltip_text("Ouvrir le sélecteur interactif de thèmes & fonds d'écran")
+        b_picker.connect("clicked", lambda *_: self._open_wallpicker())
+        c_wall.pack_start(b_picker, False, False, 0)
 
         adapt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         la_auto = Gtk.Label(label="Adapter automatiquement la couleur d'accent au fond d'écran", xalign=0)
@@ -1822,6 +1829,18 @@ class SettingsWindow(BaseMinimalViewerWindow):
             self.queue_draw()
 
         self._run_bg(_do, _done)
+
+    def _open_wallpicker(self) -> None:
+        wp = PROJECT_ROOT / "overlay-os" / "wallpaper" / "pk-wallpicker.py"
+        if wp.is_file() and not self.theme_engine.dry_run:
+            subprocess.Popen(
+                [sys.executable, str(wp)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.lbl_status.set_text("carrousel thèmes & fonds lancé (Super+W)")
 
     def _toggle_auto_adapt(self, enabled: bool) -> None:
         cfg_p = self._wall_cfg_path()

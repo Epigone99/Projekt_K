@@ -171,6 +171,7 @@ def collect_hud_snapshot(te: Optional[ThemeEngine] = None) -> Dict[str, Any]:
         {"id": "net", "label": "WIFI / BT", "command": f"{pkctl_bin} net"},
         {"id": "wofi", "label": "LANCEUR", "command": f"wofi --conf {wofi_conf} --style {wofi_css}"},
         {"id": "settings", "label": "◈ PARAMS", "command": f"{pkctl_bin} settings"},
+        {"id": "wallpicker", "label": "◫ THÈMES / FONDS (SUPER+W)", "command": f"{pkctl_bin} wallpicker"},
         {"id": "power", "label": "⏻ ALIM", "command": f"{pkctl_bin} power"},
         {"id": "lock", "label": "VERROU", "command": str(lock_sh)},
     ]

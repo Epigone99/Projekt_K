@@ -53,6 +53,7 @@ if [[ "${PROJECT_K_DRY_RUN:-0}" != "1" ]]; then
         pkill -f '[p]k-switch\.py' >/dev/null 2>&1 || true
         pkill -x wofi >/dev/null 2>&1 || true
         pkill -f '[p]k-hud\.py' >/dev/null 2>&1 || true
+        pkill -f '[p]k-wallpicker\.py' >/dev/null 2>&1 || true
     fi
     _sync_lock_bg || true
 fi

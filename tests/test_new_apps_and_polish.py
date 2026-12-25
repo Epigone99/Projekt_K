@@ -3334,10 +3334,14 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             ico = n_mod._NotifyIcon(kind, (244, 244, 245), size=16)
             ico._on_draw(ico, ctx)
 
-        # 6. Hyprlock éditorial cyberpunk-minimaliste sur fond d'écran actif sans options obsolètes
+        # 6. Hyprlock & pk-lock épurés sans textes périphériques de coins
         hl_txt = (REPO_ROOT / "overlay-os" / "lock" / "hyprlock.conf").read_text(encoding="utf-8")
-        for token in ("lock_bg", "01 // PROJECT_K", "PASSPHRASE", "JetBrains Mono ExtraBold", "shape {"):
+        pkl_txt = (REPO_ROOT / "overlay-os" / "lock" / "pk-lock.py").read_text(encoding="utf-8")
+        for token in ("lock_bg", "PASSPHRASE", "JetBrains Mono ExtraBold", "shape {"):
             self.assertIn(token, hl_txt)
+        for removed in ("01 // PROJECT_K", "◈  LOCKED", "·  HYPRLAND", "ENTER UNLOCK"):
+            self.assertNotIn(removed, hl_txt)
+            self.assertNotIn(removed, pkl_txt)
         for obsolete in ("disable_loading_bar", "grace", "no_fade_in"):
             self.assertNotIn(obsolete, hl_txt)
 
@@ -3402,6 +3406,97 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertNotIn("ProjectKFilePickerDialog", top_100)
         viewer_txt = (REPO_ROOT / "app" / "pk_viewer.py").read_text(encoding="utf-8")
         self.assertIn("_css_provider_added", viewer_txt)
+
+    def test_wallpicker_43pr_carousel_libraries_and_lockscreen_clean(self) -> None:
+        import importlib.util
+        import tempfile
+
+        wp_py = REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wallpicker.py"
+        self.assertTrue(wp_py.is_file() and os.access(wp_py, os.X_OK))
+
+        spec = importlib.util.spec_from_file_location("pk_wallpicker_t", str(wp_py))
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # 1. Géométrie courbe en cloche (boucle infinie n=10)
+        slices = mod.compute_slice_geometry(1440.0, 900.0, 10, 5.0, 5)
+        self.assertGreaterEqual(len(slices), 9)
+        center = min(slices, key=lambda s: abs((s["x"] + s["w"] * 0.5) - 720.0))
+        left_s = min(slices, key=lambda s: s["x"])
+        right_s = max(slices, key=lambda s: s["x"])
+        self.assertTrue(center["active"])
+        self.assertGreater(center["h"], left_s["h"])
+        self.assertGreater(center["h"], right_s["h"])
+        self.assertGreater(center["w"], left_s["w"])
+        self.assertGreater(center["w"], right_s["w"])
+        for i in range(len(slices) - 1):
+            gap = slices[i + 1]["x"] - (slices[i]["x"] + slices[i]["w"])
+            self.assertGreaterEqual(gap, 3.5)
+            self.assertLessEqual(gap, 8.0)
+        for s in slices:
+            self.assertLessEqual(abs(s["parallax"]), s["w"] * 0.40)
+        hit = mod.hit_test_slice(slices, center["x"] + center["w"] * 0.5, center["y"] + center["h"] * 0.5)
+        self.assertIs(hit, center)
+        self.assertIsNone(mod.hit_test_slice(slices, 2.0, 2.0))
+
+        # 2. Catalogue bibliothèques, préférences & activation DRY_RUN
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pf = td_p / "wallpicker.json"
+            mod.save_picker_prefs({"transition": "outer", "duration_ms": 420, "last_category": "BIBLIOTHÈQUES"}, pf)
+            prefs = mod.load_picker_prefs(pf)
+            self.assertEqual(prefs["transition"], "outer")
+            self.assertEqual(prefs["duration_ms"], 420)
+            self.assertEqual(prefs["last_category"], "BIBLIOTHÈQUES")
+
+            gal = td_p / "bg"
+            gal.mkdir()
+            p1, p2, p3 = gal / "one.png", gal / "two.png", gal / "three.png"
+            for p in (p1, p2, p3):
+                p.write_bytes(b"PNG")
+            cfg = td_p / "wallpaper.json"
+            mod.WALL_MOD.save_wallpaper_libraries({"Noir Manga": [str(p1), str(p2)]}, "", False, cfg_path=cfg)
+            cat = mod.build_picker_catalog(cfg_path=cfg, gallery_dirs=[gal])
+            ids = [c["id"] for c in cat["categories"]]
+            self.assertIn("TOUS", ids)
+            self.assertIn("BIBLIOTHÈQUES", ids)
+            self.assertIn("NOIR MANGA", ids)
+            self.assertIn("THÈMES", ids)
+            self.assertEqual(len(cat["categories"][0]["items"]), 3)
+
+            res = mod.WALL_MOD.activate_wallpaper_folder("Noir Manga", ws_id=2, cfg_path=cfg, dry_run=True, transition="outer", duration_ms=450)
+            self.assertEqual(res, str(p2))
+            after = mod.WALL_MOD.load_wallpaper_config(cfg)
+            self.assertTrue(after["per_workspace"])
+            self.assertEqual(after["active_library"], "Noir Manga")
+
+        # 3. Intégrations Hyprland, shelld_wall.c, pk-wall.py, pkctl
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
+        self.assertIn("pk-wallpicker", lua_txt)
+        self.assertIn('mainMod .. " + W"', lua_txt)
+        self.assertIn("pk-wallpicker", conf_txt)
+        self.assertIn("$mainMod, W", conf_txt)
+        swall_txt = (REPO_ROOT / "native" / "shelld_wall.c").read_text(encoding="utf-8")
+        self.assertIn("parse_set_fx_cmd", swall_txt)
+        self.assertIn("SET_FX", swall_txt)
+        pwall_txt = (REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py").read_text(encoding="utf-8")
+        self.assertIn("SET_FX", pwall_txt)
+        self.assertIn("detect_active_workspace", pwall_txt)
+
+        # 4. Écran de verrouillage épuré (aucun texte de coin)
+        for lock_f in ("hyprlock.conf", "pk-lock.py"):
+            ltxt = (REPO_ROOT / "overlay-os" / "lock" / lock_f).read_text(encoding="utf-8")
+            for removed in ("01 // PROJECT_K", "◈  LOCKED", "·  HYPRLAND", "ENTER UNLOCK"):
+                self.assertNotIn(removed, ltxt)
+
+        # 5. pkctl wallpicker --self-test
+        env = dict(os.environ)
+        env["PROJECT_K_DRY_RUN"] = "1"
+        pr = subprocess.run([str(REPO_ROOT / "pkctl"), "wallpicker", "--self-test"], capture_output=True, text=True, env=env)
+        self.assertEqual(pr.returncode, 0, pr.stderr + pr.stdout)
+        self.assertIn("WALLPICKER SELF-TEST OK", pr.stdout)
 
 
 if __name__ == "__main__":

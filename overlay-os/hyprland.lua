@@ -83,7 +83,8 @@ local kittyCfg   = "~/.config/project_k/overlay-os/kitty/kitty.conf"
 local wofiStyle  = "~/.config/project_k/overlay-os/wofi/style.css"
 local wofiConf   = "~/.config/project_k/overlay-os/wofi/config"
 local hudBin     = "~/.config/project_k/overlay-os/hud/pk-hud.py"
-local settingsPy = "~/.config/project_k/overlay-os/settings/pk-settings.py"
+local settingsPy   = "~/.config/project_k/overlay-os/settings/pk-settings.py"
+local wallPickerPy = "~/.config/project_k/overlay-os/wallpaper/pk-wallpicker.py"
 local clipPy     = "~/.config/project_k/overlay-os/clipboard/pk-clip.py"
 local lockBin    = "~/.config/project_k/overlay-os/lock/lock.sh"
 
@@ -314,6 +315,11 @@ hl.layer_rule({
     no_anim = true,
 })
 hl.layer_rule({
+    name  = "pk-wallpicker-layer",
+    match = { namespace = "pk-wallpicker" },
+    no_anim = true,
+})
+hl.layer_rule({
     name  = "pk-bar-layer",
     match = { namespace = "pk-bar" },
     no_anim = true,
@@ -327,6 +333,7 @@ hl.layer_rule({
 local function pk_is_overlay_title(t)
     return t == "PROJECT_K // BAR"
         or t == "PROJECT_K // WALLPAPER"
+        or t == "PROJECT_K // WALLPICKER"
         or t == "PROJECT_K // LOCK"
         or t == "PROJECT_K // NOTIFY"
         or t == "PROJECT_K // AVATAR"
@@ -387,6 +394,7 @@ hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(pkBin .. " app"))
 hl.bind(mainMod .. " + K", hl.dsp.exec_cmd(pkBin .. " vault"))
 hl.bind(mainMod .. " + I", hl.dsp.exec_cmd(pkBin .. " store"))
 hl.bind(mainMod .. " + S", hl.dsp.exec_cmd(pkBin .. " settings"))
+hl.bind(mainMod .. " + W", hl.dsp.exec_cmd(wallPickerPy))
 hl.bind(mainMod .. " + N", hl.dsp.exec_cmd(pkBin .. " net"))
 hl.bind(mainMod .. " + U", hl.dsp.exec_cmd(pkBin .. " audio"))
 hl.bind(mainMod .. " + SHIFT + 3", hl.dsp.exec_cmd(pkBin .. " spatial3d"))

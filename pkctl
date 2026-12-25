@@ -311,6 +311,19 @@ def cmd_settings(args: argparse.Namespace) -> int:
     return _launch_module(PROJECT_ROOT / "overlay-os" / "settings" / "pk-settings.py", args, "Paramètres OS Project_K")
 
 
+def cmd_wallpicker(args: argparse.Namespace) -> int:
+    extra: List[str] = []
+    cat = getattr(args, "category", None)
+    if cat:
+        extra.extend(["--category", str(cat)])
+    return _launch_module(
+        PROJECT_ROOT / "overlay-os" / "wallpaper" / "pk-wallpicker.py",
+        args,
+        "Carrousel Thèmes & Fonds Project_K",
+        extra_args=extra,
+    )
+
+
 def cmd_notify(args: argparse.Namespace) -> int:
     script = PROJECT_ROOT / "overlay-os" / "notify" / "pk-notify.py"
     cmd = [sys.executable, str(script)]
@@ -1248,6 +1261,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_set = sub.add_parser("settings", parents=[json_parent], help="Lancer les paramètres OS Project_K")
     _add_launch_flags(p_set)
 
+    # wallpicker
+    p_wp = sub.add_parser("wallpicker", aliases=["wall-picker", "wallpapers"], parents=[json_parent], help="Lancer le carrousel interactif de thèmes & fonds d'écran")
+    _add_launch_flags(p_wp)
+    p_wp.add_argument("--category", type=str, default=None, help="Catégorie initiale (TOUS, BIBLIOTHÈQUES, THÈMES ou nom de bibliothèque)")
+
     # notify / notifications
     p_ntf = sub.add_parser("notify", aliases=["notifications"], parents=[json_parent], help="Bandeau dédié & centre de notifications Project_K")
     _add_launch_flags(p_ntf)
@@ -1422,6 +1440,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "power": cmd_power,
             "welcome": cmd_welcome,
             "settings": cmd_settings,
+            "wallpicker": cmd_wallpicker,
+            "wall-picker": cmd_wallpicker,
+            "wallpapers": cmd_wallpicker,
             "notify": cmd_notify,
             "notifications": cmd_notify,
         }

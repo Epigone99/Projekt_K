@@ -338,13 +338,14 @@ deploy_overlay() {
     [[ -f "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" ]] && ln -sf "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" "$CFG_DIR/overlay-os/audio/pk-audio.py"
     [[ -f "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" ]] && ln -sf "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" "$CFG_DIR/overlay-os/spatial/pk-spatial3d.py"
     ln -sf "$PROJECT_ROOT/overlay-os/wallpaper/pk-wall.py" "$CFG_DIR/overlay-os/wallpaper/pk-wall.py"
+    [[ -f "$PROJECT_ROOT/overlay-os/wallpaper/pk-wallpicker.py" ]] && ln -sf "$PROJECT_ROOT/overlay-os/wallpaper/pk-wallpicker.py" "$CFG_DIR/overlay-os/wallpaper/pk-wallpicker.py"
     ln -sf "$PROJECT_ROOT/overlay-os/power/pk-power.py" "$CFG_DIR/overlay-os/power/pk-power.py"
     ln -sf "$PROJECT_ROOT/overlay-os/welcome/pk-welcome.py" "$CFG_DIR/overlay-os/welcome/pk-welcome.py"
     [[ -f "$PROJECT_ROOT/overlay-os/welcome/pk-firstboot-tty.sh" ]] && ln -sf "$PROJECT_ROOT/overlay-os/welcome/pk-firstboot-tty.sh" "$CFG_DIR/overlay-os/welcome/pk-firstboot-tty.sh"
     ln -sf "$PROJECT_ROOT/overlay-os/settings/pk-settings.py" "$CFG_DIR/overlay-os/settings/pk-settings.py"
     ln -sf "$PROJECT_ROOT/overlay-os/cursor/pk-cursor.py" "$CFG_DIR/overlay-os/cursor/pk-cursor.py"
     cp -f "$PROJECT_ROOT/overlay-os/hud/README.md" "$CFG_DIR/overlay-os/hud/README.md"
-    chmod +x "$CFG_DIR/overlay-os/lock/lock.sh" "$PROJECT_ROOT/overlay-os/lock/pk-lock.py" "$PROJECT_ROOT/overlay-os/hud/pk-hud.py" "$PROJECT_ROOT/overlay-os/bar/pk-bar.py" "$PROJECT_ROOT/overlay-os/notify/pk-notify.py" "$PROJECT_ROOT/overlay-os/switcher/pk-switch.py" "$PROJECT_ROOT/overlay-os/avatar/pk-avatar.py" "$PROJECT_ROOT/overlay-os/scripts/pk-hw.py" "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" 2>/dev/null || true
+    chmod +x "$CFG_DIR/overlay-os/lock/lock.sh" "$PROJECT_ROOT/overlay-os/lock/pk-lock.py" "$PROJECT_ROOT/overlay-os/hud/pk-hud.py" "$PROJECT_ROOT/overlay-os/bar/pk-bar.py" "$PROJECT_ROOT/overlay-os/notify/pk-notify.py" "$PROJECT_ROOT/overlay-os/switcher/pk-switch.py" "$PROJECT_ROOT/overlay-os/avatar/pk-avatar.py" "$PROJECT_ROOT/overlay-os/scripts/pk-hw.py" "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" "$PROJECT_ROOT/overlay-os/wallpaper/pk-wallpicker.py" 2>/dev/null || true
 
     # Aligner le prompt Zsh cible sur le style épuré Ubuntu si Oh-My-Zsh utilise encore agnoster
     if [[ -f "$TARGET_HOME/.zshrc" ]] && grep -q 'ZSH_THEME="agnoster"' "$TARGET_HOME/.zshrc"; then
