@@ -96,7 +96,7 @@ hl.env("MOZ_ENABLE_WAYLAND", "1")
 -- ─── Autostart ───
 hl.on("hyprland.start", function()
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
-    hl.exec_cmd("sh -c 'command -v gsettings >/dev/null 2>&1 && gsettings set org.gnome.desktop.wm.preferences button-layout \":minimize,maximize,close\" || true'")
+    hl.exec_cmd("sh -c 'command -v gsettings >/dev/null 2>&1 && { gsettings set org.gnome.desktop.wm.preferences button-layout \":minimize,maximize,close\"; gsettings set org.gnome.desktop.interface color-scheme \"prefer-dark\"; cur=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null); case \"$cur\" in *Adwaita-dark*) [ -d /usr/share/themes/Adwaita-dark ] || gsettings set org.gnome.desktop.interface gtk-theme \"Adwaita\";; esac; } || true'")
     hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py --init")
     hl.exec_cmd("~/.config/project_k/overlay-os/cursor/pk-cursor.py && hyprctl setcursor Project_K_Cursor 24")
     hl.exec_cmd("sh -c 'for b in ~/.local/bin/pk-shelld ~/Project_k/native/bin/pk-shelld ~/Projekt_K/native/bin/pk-shelld; do if [ -x \"$b\" ]; then exec \"$b\"; fi; done; ~/.config/project_k/overlay-os/wallpaper/pk-wall.py --apply & ~/.config/project_k/overlay-os/notify/pk-notify.py --daemon & ~/.config/project_k/overlay-os/bar/pk-bar.py & ~/.config/project_k/overlay-os/avatar/pk-avatar.py & [ -x ~/Project_k/native/bin/pk-fx ] && ~/Project_k/native/bin/pk-fx & wait'")

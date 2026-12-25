@@ -247,6 +247,69 @@ def _hex_to_rgb(
         return fallback
 
 
+def ensure_valid_gtk_dark_settings(
+    settings_ini_path: Path,
+    theme_dirs: Optional[Tuple[Path, ...]] = None,
+) -> bool:
+    """Corrige `Adwaita-dark` manquant vers `Adwaita` et garantit le mode sombre GTK3."""
+    if theme_dirs is None:
+        theme_dirs = (
+            Path("/usr/share/themes"),
+            Path.home() / ".themes",
+            Path.home() / ".local" / "share" / "themes",
+        )
+    orig = settings_ini_path.read_text(encoding="utf-8") if settings_ini_path.is_file() else "[Settings]\n"
+    lines = orig.splitlines()
+    new_lines: List[str] = []
+    has_settings_hdr = False
+    has_prefer_dark = False
+    in_settings = False
+
+    def _theme_exists(name: str) -> bool:
+        return any((d / name).is_dir() for d in theme_dirs)
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_settings and not has_prefer_dark:
+                new_lines.append("gtk-application-prefer-dark-theme=1")
+                has_prefer_dark = True
+            in_settings = stripped == "[Settings]"
+            if in_settings:
+                has_settings_hdr = True
+            new_lines.append(line)
+            continue
+
+        if in_settings and "=" in line and not stripped.startswith(("#", ";")):
+            key, val = line.split("=", 1)
+            k_clean = key.strip()
+            v_clean = val.strip()
+            if k_clean == "gtk-theme-name":
+                if v_clean.lower() == "adwaita-dark" and not _theme_exists(v_clean):
+                    new_lines.append("gtk-theme-name=Adwaita")
+                    continue
+            elif k_clean == "gtk-application-prefer-dark-theme":
+                has_prefer_dark = True
+                if v_clean.lower() in ("0", "false", "no"):
+                    new_lines.append("gtk-application-prefer-dark-theme=1")
+                    continue
+        new_lines.append(line)
+
+    if not has_settings_hdr:
+        new_lines.insert(0, "[Settings]")
+        if not has_prefer_dark:
+            new_lines.append("gtk-application-prefer-dark-theme=1")
+    elif not has_prefer_dark:
+        new_lines.append("gtk-application-prefer-dark-theme=1")
+
+    updated = "\n".join(new_lines) + "\n"
+    if updated == orig and settings_ini_path.is_file():
+        return False
+    settings_ini_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_ini_path.write_text(updated, encoding="utf-8")
+    return True
+
+
 class ThemeEngine:
     def __init__(
         self,
@@ -1629,6 +1692,45 @@ filechooserwidget {{
     color: {c['fg']};
     border-color: rgba({ar}, {ag}, {ab}, 0.36);
 }}
+filechooser .view,
+filechooser stack,
+filechooser stack.view,
+filechooser box.view,
+filechooser #pathbarbox,
+filechooser #pathbarbox.view,
+dialog .view,
+dialog stack.view {{
+    background-image: none;
+    background-color: rgba({r}, {gr}, {b}, {min(0.96, opacity + 0.14):.2f});
+    color: {c['fg']};
+}}
+filechooser scrolledwindow,
+filechooser viewport,
+filechooser paned,
+filechooser placessidebar viewport {{
+    background-image: none;
+    background-color: transparent;
+    color: {c['fg']};
+}}
+filechooser actionbar,
+filechooser actionbar.background,
+filechooser actionbar > revealer > box,
+dialog actionbar,
+dialog actionbar.background {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.94);
+    color: {c['fg']};
+    border-top: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
+}}
+filechooser searchbar,
+filechooser searchbar > revealer > box,
+filechooser infobar,
+dialog infobar {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.94);
+    color: {c['fg']};
+    border-color: rgba({ar}, {ag}, {ab}, 0.20);
+}}
 dialog notebook,
 dialog notebook > stack,
 dialog notebook > stack:not(:only-child) {{
@@ -1672,17 +1774,20 @@ dialog textview, dialog textview text {{
     background-color: transparent;
     color: {c['fg']};
 }}
-dialog menu, dialog popover, dialog popover.background {{
+dialog menu, dialog popover, dialog popover.background,
+filechooser menu, filechooser popover, filechooser popover.background {{
     background-image: none;
     background-color: rgba({pr}, {pgr}, {pb}, 0.95);
     color: {c['fg']};
     border: 1px solid rgba({ar}, {ag}, {ab}, 0.24);
 }}
-dialog menuitem, dialog menuitem:hover {{
+dialog menuitem, dialog menuitem:hover,
+filechooser menuitem, filechooser menuitem:hover {{
     background-image: none;
     color: {c['fg']};
 }}
-dialog menuitem:hover {{
+dialog menuitem:hover,
+filechooser menuitem:hover {{
     background-color: rgba({ar}, {ag}, {ab}, 0.16);
     color: {c['accent']};
 }}
@@ -1691,13 +1796,41 @@ dialog calendar, dialog calendar.view, dialog calendar.header {{
     background-color: rgba({pr}, {pgr}, {pb}, 0.92);
     color: {c['fg']};
 }}
-dialog button {{
+dialog button,
+filechooser button,
+filechooser pathbar button,
+filechooser combobox button,
+dialog combobox button {{
     background-image: none;
     background-color: rgba({ar}, {ag}, {ab}, 0.08);
     color: {c['fg']};
     border: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
     border-radius: {max(3, radius)}px;
     box-shadow: none;
+}}
+dialog button:hover,
+filechooser button:hover,
+filechooser pathbar button:checked,
+filechooser combobox button:hover {{
+    background-color: rgba({ar}, {ag}, {ab}, 0.18);
+    border-color: rgba({ar}, {ag}, {ab}, 0.45);
+    color: {c['accent']};
+}}
+dialog checkbutton check,
+filechooser checkbutton check,
+dialog radiobutton radio,
+filechooser radiobutton radio {{
+    background-image: none;
+    background-color: rgba(0, 0, 0, 0.40);
+    border: 1px solid rgba({ar}, {ag}, {ab}, 0.35);
+    color: {c['accent']};
+}}
+dialog checkbutton check:checked,
+filechooser checkbutton check:checked,
+dialog radiobutton radio:checked,
+filechooser radiobutton radio:checked {{
+    background-color: rgba({ar}, {ag}, {ab}, 0.28);
+    border-color: {c['accent']};
 }}
 filechooser headerbar,
 dialog headerbar {{
@@ -1716,9 +1849,21 @@ filechooser placessidebar list {{
     border-right: 1px solid rgba({ar}, {ag}, {ab}, 0.18);
 }}
 filechooser treeview,
+filechooser treeview.view,
+filechooser treeview.view:backdrop,
 filechooser list {{
     background-color: transparent;
     color: {c['fg']};
+}}
+filechooser treeview.view header button,
+filechooser treeview header button {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.92);
+    color: {c['fg_muted']};
+    border: none;
+    border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
+    border-right: 1px solid rgba({ar}, {ag}, {ab}, 0.12);
+    box-shadow: none;
 }}
 filechooser treeview:selected,
 filechooser list row:selected,
@@ -1757,6 +1902,10 @@ filechooser scrollbar slider {{
                     dst_p.write_text(gtk_css_content, encoding="utf-8")
                 except OSError:
                     pass
+            try:
+                ensure_valid_gtk_dark_settings(home_cfg / "gtk-3.0" / "settings.ini")
+            except OSError:
+                pass
 
         # 4. Hyprlock Theme Colors
         lock_dir = self.export_root / "overlay-os" / "lock"

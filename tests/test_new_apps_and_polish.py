@@ -4210,6 +4210,75 @@ Install Reason  : Installed as a dependency for another package
             Gtk.StyleContext.remove_provider_for_screen(scr, prov_app)
             Gtk.StyleContext.remove_provider_for_screen(scr, prov_user)
 
+    def test_gtk3_filechooser_no_white_boxes_and_dark_settings_guard(self) -> None:
+        from app.theme_engine import ensure_valid_gtk_dark_settings
+
+        exp_root = self.troot / "exp_fc_gtk"
+        te = ThemeEngine(
+            config_path=self.troot / "fc_cfg.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.export_system_configs()
+        gtk_css = (exp_root / "overlay-os" / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+
+        scr = Gdk.Screen.get_default()
+        self.assertIsNotNone(scr)
+        gtk_settings = Gtk.Settings.get_default()
+        self.assertIsNotNone(gtk_settings)
+        orig_theme = gtk_settings.get_property("gtk-theme-name")
+        orig_prefer_dark = gtk_settings.get_property("gtk-application-prefer-dark-theme")
+
+        prov = Gtk.CssProvider()
+        prov.load_from_data(gtk_css.encode("utf-8"))
+        Gtk.StyleContext.add_provider_for_screen(scr, prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        try:
+            for theme_name in ("Adwaita", "Adwaita-dark"):
+                gtk_settings.set_property("gtk-theme-name", theme_name)
+                gtk_settings.set_property("gtk-application-prefer-dark-theme", True)
+                dlg = Gtk.FileChooserDialog(title="Save Image", action=Gtk.FileChooserAction.SAVE)
+                dlg.add_buttons("_Cancel", Gtk.ResponseType.CANCEL, "_Save", Gtk.ResponseType.ACCEPT)
+                try:
+                    bright = []
+
+                    def _walk(w: Gtk.Widget) -> None:
+                        sc = w.get_style_context()
+                        bg = sc.get_background_color(Gtk.StateFlags.NORMAL)
+                        if bg.alpha > 0.12 and (bg.red + bg.green + bg.blue) / 3.0 > 0.45:
+                            path = sc.get_path().to_string().split()[-1]
+                            bright.append(f"{w.__class__.__name__} ({path}) bg=({bg.red:.2f},{bg.green:.2f},{bg.blue:.2f},{bg.alpha:.2f})")
+                        if isinstance(w, Gtk.Container):
+                            for ch in w.get_children():
+                                _walk(ch)
+
+                    _walk(dlg)
+                    self.assertEqual(
+                        bright,
+                        [],
+                        f"Bright/white widgets remained in FileChooserDialog with {theme_name}: {bright}",
+                    )
+                finally:
+                    dlg.destroy()
+        finally:
+            gtk_settings.set_property("gtk-theme-name", orig_theme)
+            gtk_settings.set_property("gtk-application-prefer-dark-theme", orig_prefer_dark)
+            Gtk.StyleContext.remove_provider_for_screen(scr, prov)
+
+        ini_path = self.troot / "gtk3_settings.ini"
+        ini_path.write_text(
+            "[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-decoration-layout=:minimize,maximize,close\n",
+            encoding="utf-8",
+        )
+        empty_themes = self.troot / "empty_themes"
+        empty_themes.mkdir()
+        self.assertTrue(ensure_valid_gtk_dark_settings(ini_path, theme_dirs=(empty_themes,)))
+        updated = ini_path.read_text(encoding="utf-8")
+        self.assertIn("gtk-theme-name=Adwaita\n", updated)
+        self.assertIn("gtk-application-prefer-dark-theme=1\n", updated)
+        self.assertIn("gtk-decoration-layout=:minimize,maximize,close\n", updated)
+        self.assertFalse(ensure_valid_gtk_dark_settings(ini_path, theme_dirs=(empty_themes,)))
+
     def test_zsh_theme_export_and_oh_my_zsh_theme_sync(self) -> None:
         import shutil
         import subprocess
