@@ -80,6 +80,7 @@ hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 local mainMod    = "SUPER"
 local pkBin      = "~/.local/bin/pkctl"
 local kittyCfg   = "~/.config/project_k/overlay-os/kitty/kitty.conf"
+local kittyCmd   = "sh -c 'd=\"$HOME/Home\"; [ -d \"$d\" ] || d=\"$HOME\"; exec kitty --config \"$HOME/.config/project_k/overlay-os/kitty/kitty.conf\" --directory \"$d\"'"
 local wofiStyle  = "~/.config/project_k/overlay-os/wofi/style.css"
 local wofiConf   = "~/.config/project_k/overlay-os/wofi/config"
 local hudBin     = "~/.config/project_k/overlay-os/hud/pk-hud.py"
@@ -377,10 +378,10 @@ hl.on("window.minimize", function(win)
 end)
 
 -- ─── Raccourcis clavier (alignés sur tes raccourcis Ubuntu + Project_K) ─
-hl.bind(mainMod .. " + T", hl.dsp.exec_cmd("kitty --config " .. kittyCfg))
-hl.bind("CTRL + ALT + T", hl.dsp.exec_cmd("kitty --config " .. kittyCfg))
+hl.bind(mainMod .. " + T", hl.dsp.exec_cmd(kittyCmd))
+hl.bind("CTRL + ALT + T", hl.dsp.exec_cmd(kittyCmd))
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(pkBin .. " term"))
-hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd("kitty --config " .. kittyCfg))
+hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd(kittyCmd))
 
 hl.bind("CTRL + space", hl.dsp.exec_cmd("wofi --conf " .. wofiConf .. " --style " .. wofiStyle))
 hl.bind("ALT + F2", hl.dsp.exec_cmd("wofi --conf " .. wofiConf .. " --style " .. wofiStyle))

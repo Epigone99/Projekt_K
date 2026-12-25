@@ -38,6 +38,13 @@ from app.pk_viewer import BaseMinimalViewerWindow  # noqa: E402
 from app.theme_engine import ThemeEngine, _hex_to_rgb  # noqa: E402
 
 
+def default_terminal_start_dir() -> Path:
+    home_sub = Path.home() / "Home"
+    if home_sub.is_dir():
+        return home_sub.resolve()
+    return Path.home().resolve()
+
+
 class TerminalWindow(BaseMinimalViewerWindow):
     def __init__(
         self,
@@ -55,7 +62,7 @@ class TerminalWindow(BaseMinimalViewerWindow):
         )
         self.lbl_title.set_text("Terminal")
         self.set_title("Terminal")
-        self._start_dir = (start_dir or Path.home()).resolve()
+        self._start_dir = start_dir.resolve() if start_dir is not None else default_terminal_start_dir()
         self._tabs: List[Any] = []
         self._font_scale: float = 1.0
 

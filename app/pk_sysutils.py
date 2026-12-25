@@ -1247,7 +1247,7 @@ def set_power_profile(profile: str) -> Tuple[bool, str]:
 
 
 DEFAULT_KEYBINDINGS: List[Dict[str, str]] = [
-    {"id": "terminal", "label": "Terminal Kitty", "keys": "SUPER + T", "cmd": "kitty --config ~/.config/project_k/overlay-os/kitty/kitty.conf"},
+    {"id": "terminal", "label": "Terminal Kitty", "keys": "SUPER + T", "cmd": "sh -c 'd=\"$HOME/Home\"; [ -d \"$d\" ] || d=\"$HOME\"; exec kitty --config \"$HOME/.config/project_k/overlay-os/kitty/kitty.conf\" --directory \"$d\"'"},
     {"id": "launcher", "label": "Lanceur Wofi", "keys": "CTRL + space", "cmd": "wofi --conf ~/.config/project_k/overlay-os/wofi/config --style ~/.config/project_k/overlay-os/wofi/style.css"},
     {"id": "hub", "label": "Hub d'Applications", "keys": "SUPER + H", "cmd": "~/.local/bin/pkctl hub"},
     {"id": "agent", "label": "Agent IA Cyberpunk", "keys": "SUPER + G", "cmd": "~/.local/bin/pkctl agent"},

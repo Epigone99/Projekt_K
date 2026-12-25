@@ -421,6 +421,36 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertEqual(len(win._tabs), 2)
             self.assertTrue(win.tab_bar.get_visible())
 
+    def test_terminal_default_start_dir_prefers_home_subdir(self) -> None:
+        from app.pk_term import default_terminal_start_dir
+
+        te = ThemeEngine(dry_run=True)
+        fake_with_home = self.troot / "fake_with_home"
+        expected_home_sub = fake_with_home / "Home"
+        expected_home_sub.mkdir(parents=True)
+        custom_dir = self.troot / "custom_cwd"
+        custom_dir.mkdir(parents=True)
+        fake_without_home = self.troot / "fake_without_home"
+        fake_without_home.mkdir(parents=True)
+
+        with mock.patch("app.pk_term.Path.home", return_value=fake_with_home), mock.patch(
+            "gi.repository.Vte.Terminal.spawn_sync", return_value=(True, 11112)
+        ):
+            self.assertEqual(default_terminal_start_dir(), expected_home_sub.resolve())
+            win = TerminalWindow(theme_engine=te, standalone=False)
+            self.addCleanup(win.destroy)
+            self.assertEqual(win._start_dir, expected_home_sub.resolve())
+            win2 = TerminalWindow(theme_engine=te, standalone=False, start_dir=custom_dir)
+            self.addCleanup(win2.destroy)
+            self.assertEqual(win2._start_dir, custom_dir.resolve())
+
+        with mock.patch("app.pk_term.Path.home", return_value=fake_without_home):
+            self.assertEqual(default_terminal_start_dir(), fake_without_home.resolve())
+
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        self.assertIn("$HOME/Home", lua_txt)
+        self.assertIn("--directory", lua_txt)
+
     def test_standalone_pkv_vault_without_keepass(self) -> None:
         from app.pk_vault import KeePassBackend, PKV_MAGIC, VaultError, generate_totp
 
