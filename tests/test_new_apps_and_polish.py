@@ -4295,43 +4295,76 @@ Install Reason  : Installed as a dependency for another package
         spec.loader.exec_module(nm)
 
         self.assertEqual(nm.lookup_oui_vendor("d4:5d:64:00:00:01"), "ASUS")
+        self.assertEqual(nm.lookup_oui_vendor("04:95:e6:00:00:01"), "Tenda / Répéteur Wi-Fi")
         self.assertEqual(nm.lookup_oui_vendor("02:00:00:00:00:01"), "Constructeur inconnu")
+        self.assertTrue(nm.is_private_random_mac("e2:ad:91:00:00:01"))
+        self.assertFalse(nm.is_private_random_mac("d4:5d:64:00:00:01"))
+        self.assertEqual(nm.normalize_app_name("language_server"), "Antigravity (Mon IA)")
+        self.assertEqual(nm.classify_remote_server("162.159.133.234", "", ["Discord"])[0], "Discord Edge")
 
-        g = nm.NetworkTopologyScanner().scan(dry_run=True)
-        kinds = {str(n.get("kind")) for n in g["nodes"]}
-        for expected_k in ("host", "gateway", "wan", "lan", "connection"):
-            self.assertIn(expected_k, kinds, f"Missing node kind: {expected_k}")
-        node_ids = {str(n["id"]) for n in g["nodes"]}
-        for e in g["edges"]:
-            self.assertIn(str(e["src"]), node_ids)
-            self.assertIn(str(e["dst"]), node_ids)
+        # Deux IPv4 distinctes derrière la même MAC de répéteur Wi-Fi ne doivent JAMAIS être fusionnées
+        neigh_mock = [
+            {"dst": "192.168.1.43", "dev": "wlp2s0", "lladdr": "04:95:e6:00:00:01", "state": ["REACHABLE"]},
+            {"dst": "192.168.1.121", "dev": "wlp2s0", "lladdr": "04:95:e6:00:00:01", "state": ["REACHABLE"]},
+        ]
+        parsed, proxy_macs = nm._parse_neighbors(neigh_mock, "wlp2s0")
+        self.assertEqual({r["ip"] for r in parsed}, {"192.168.1.43", "192.168.1.121"})
+        self.assertIn("04:95:E6:00:00:01", proxy_macs)
 
-        layouts = nm.compute_network_layouts(g)
-        self.assertEqual(set(layouts["topology"].keys()), node_ids)
-        self.assertEqual(set(layouts["radar"].keys()), node_ids)
-        proj = nm.project_point_3d((0.0, 0.25, 0.0), (0.0, 0.5, 0.0), 0.4, 0.4, 9.8, 960.0, 540.0)
-        self.assertIsNotNone(proj)
+        owned_path = self.troot / "netmap_owned.json"
+        with mock.patch.dict(os.environ, {"PROJECT_K_NETMAP_OWNED_PATH": str(owned_path)}):
+            g = nm.NetworkTopologyScanner().scan(dry_run=True, owned_keys=set())
+            by_id = {str(n["id"]): n for n in g["nodes"]}
+            self.assertEqual(by_id["host"]["owner"], "me")
+            self.assertEqual(by_id["app_1"]["owner"], "me")
+            self.assertEqual(by_id["lan_2"]["owner"], "other")
+            self.assertEqual(by_id["wan"]["owner"], "external")
+            self.assertEqual(by_id["rem_1"]["owner"], "external")
 
-        te = ThemeEngine(dry_run=True)
-        win = nm.NetMap3DWindow(theme_engine=te, standalone=False, dry_run=True)
-        self.addCleanup(win.destroy)
-        rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = 0, 0, 960, 540
-        win.set_default_size(960, 540)
-        win.show_all()
-        while Gtk.events_pending():
-            Gtk.main_iteration()
-        win.canvas.size_allocate(rect)
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
-        cr = cairo.Context(surf)
-        win._on_draw(win.canvas, cr)
-        self.assertTrue(any(bytes(surf.get_data())), "NetMap3D rendered empty frame")
+            kinds = {str(n.get("kind")) for n in g["nodes"]}
+            for expected_k in ("host", "my_app", "gateway", "repeater", "wan", "lan", "remote"):
+                self.assertIn(expected_k, kinds, f"Missing node kind: {expected_k}")
+            node_ids = set(by_id.keys())
+            for e in g["edges"]:
+                self.assertIn(str(e["src"]), node_ids)
+                self.assertIn(str(e["dst"]), node_ids)
 
-        win.select_node("gateway")
-        self.assertTrue(win._inspector_box.get_visible())
-        self.assertEqual(win._insp_fields["vendor"].get_text(), "Sagemcom / Box")
-        win.set_view_mode("radar")
-        self.assertEqual(win.view_mode, "radar")
+            layouts = nm.compute_network_layouts(g)
+            self.assertEqual(set(layouts["topology"].keys()), node_ids)
+            self.assertEqual(set(layouts["external"].keys()), node_ids)
+            self.assertEqual(set(layouts["radar"].keys()), node_ids)
+            proj = nm.project_point_3d((0.0, 0.25, 0.0), (0.0, 0.5, 0.0), 0.4, 0.4, 9.8, 960.0, 540.0)
+            self.assertIsNotNone(proj)
+
+            te = ThemeEngine(dry_run=True)
+            win = nm.NetMap3DWindow(theme_engine=te, standalone=False, dry_run=True)
+            self.addCleanup(win.destroy)
+            rect = Gdk.Rectangle()
+            rect.x, rect.y, rect.width, rect.height = 0, 0, 960, 540
+            win.set_default_size(960, 540)
+            win.show_all()
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+            win.canvas.size_allocate(rect)
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
+            win._on_draw(win.canvas, cairo.Context(surf))
+            self.assertTrue(any(bytes(surf.get_data())), "NetMap3D rendered empty frame")
+
+            win.select_node("gateway")
+            self.assertTrue(win._inspector_box.get_visible())
+            self.assertEqual(win._insp_fields["vendor"].get_text(), "Sagemcom / Box")
+
+            win.select_node("lan_2")
+            self.assertEqual(win._node_map["lan_2"]["owner"], "other")
+            win.toggle_selected_owned()
+            self.assertEqual(win._node_map["lan_2"]["owner"], "me")
+            self.assertTrue(owned_path.is_file())
+            self.assertIn("192.168.1.68", nm.load_owned_keys())
+
+            win.set_view_mode("external")
+            self.assertEqual(win.view_mode, "external")
+            win.set_view_mode("radar")
+            self.assertEqual(win.view_mode, "radar")
 
         # Vérifie le câblage du sélecteur `◈ 3D` (Cerveau Virtuel + Map Réseau 3D)
         scommon = (REPO_ROOT / "native" / "shelld_common.c").read_text(encoding="utf-8")
