@@ -3584,6 +3584,166 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertEqual(pr.returncode, 0, pr.stderr + pr.stdout)
         self.assertIn("WALLPICKER SELF-TEST OK", pr.stdout)
 
+    def test_settings_installed_apps_manager_and_uninstall_modes(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        from app import pk_apps_manager as pam
+        from app.theme_engine import ThemeEngine
+
+        # 1. Parseur pacman -Qi et formatage taille
+        self.assertEqual(pam.format_size_bytes(512), "512 o")
+        self.assertEqual(pam.format_size_bytes(2048), "2,0 Ko")
+        self.assertEqual(pam.format_size_bytes(10 * 1024 * 1024), "10,0 Mo")
+        self.assertEqual(pam.format_size_bytes(3 * 1024**3), "3,00 Go")
+
+        sample_qi = """Name            : discord
+Version         : 1:1.0.177-1
+Description     : Voice and text chat
+Installed Size  : 278.40 MiB
+Required By     : None
+Install Reason  : Explicitly installed
+
+Name            : limusic-bin
+Version         : 1.6.0-1
+Description     : Music client
+Installed Size  : 130.60 MiB
+Required By     : some-other
+Install Reason  : Installed as a dependency for another package
+"""
+        parsed_qi = pam.parse_pacman_qi_output(sample_qi)
+        self.assertEqual(len(parsed_qi), 2)
+        self.assertTrue(parsed_qi[0]["explicit"])
+        self.assertEqual(parsed_qi[0]["required_by"], [])
+        self.assertFalse(parsed_qi[1]["explicit"])
+        self.assertEqual(parsed_qi[1]["required_by"], ["some-other"])
+
+        # 2. Découverte exhaustive mockée multi-sources (pacman, aur, flatpak, appimage, manual, steam, project_k, orphan)
+        fake_home = self.troot / "fake_apps_home"
+        fake_apps_dir = fake_home / ".local" / "share" / "applications"
+        fake_apps_dir.mkdir(parents=True)
+        (fake_home / "Applications").mkdir(parents=True)
+        ai_path = fake_home / "Applications" / "FreeLLMAPI.AppImage"
+        ai_path.write_bytes(b"APPIMG" * 100)
+        man_dir = fake_home / ".local" / "share" / "cooltool"
+        man_dir.mkdir(parents=True)
+        man_bin = man_dir / "cooltool"
+        man_bin.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+        man_bin.chmod(0o755)
+        (fake_apps_dir / "cooltool.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=CoolTool\nExec={man_bin}\n", encoding="utf-8"
+        )
+        (fake_apps_dir / "steamgame.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Elin\nExec=steam steam://rungameid/2135150\n", encoding="utf-8"
+        )
+        (fake_apps_dir / "project-k-vault.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Coffre · K\nExec=pkctl vault\n", encoding="utf-8"
+        )
+        (fake_apps_dir / "ghost.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=GhostApp\nExec=/nonexistent/ghost-bin\n", encoding="utf-8"
+        )
+
+        def _fake_which(name: str) -> str | None:
+            return {"pacman": "/usr/bin/pacman", "flatpak": "/usr/bin/flatpak"}.get(name)
+
+        def _fake_run_cmd(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+            if cmd[:2] == ["pacman", "-Qm"]:
+                return (0, "limusic-bin 1.6.0-1\n", "")
+            if cmd[:2] == ["pacman", "-Qei"]:
+                return (0, sample_qi, "")
+            if cmd[:2] == ["pacman", "-Qo"]:
+                return (0, "", "")
+            if cmd[:2] == ["flatpak", "list"]:
+                return (0, "com.obsproject.Studio\tOBS Studio\t31.0.0\t410 MB\tflathub\n", "")
+            return (1, "", "")
+
+        with (
+            mock.patch.object(pam.shutil, "which", side_effect=_fake_which),
+            mock.patch.object(pam, "_run_cmd", side_effect=_fake_run_cmd),
+        ):
+            found = pam.list_installed_apps(
+                include_deps=False,
+                home_dir=fake_home,
+                app_dirs=[fake_apps_dir],
+                dry_run=False,
+            )
+        srcs = {a["source"] for a in found}
+        for exp in ("pacman", "aur", "flatpak", "appimage", "manual", "steam", "project_k", "orphan"):
+            self.assertIn(exp, srcs, f"Missing source {exp} in {srcs}")
+
+        # 3. Sécurité find_app_user_paths (jamais .ssh, .gemini, .config, ~, ~/Projekt_K)
+        (fake_home / ".ssh").mkdir(exist_ok=True)
+        (fake_home / ".gemini").mkdir(exist_ok=True)
+        (fake_home / "Projekt_K").mkdir(exist_ok=True)
+        (fake_home / ".config" / "discord" / "Cache").mkdir(parents=True, exist_ok=True)
+        (fake_home / ".cache" / "discord").mkdir(parents=True, exist_ok=True)
+        (fake_home / ".cache" / "discord" / "blob").write_bytes(b"X" * 2048)
+        disc_entry = next(a for a in found if a["pkg_name"] == "discord")
+        upaths = pam.find_app_user_paths(disc_entry, home_dir=fake_home)
+        all_p = [x["path"] for x in (upaths["cache"] + upaths["config_data"])]
+        self.assertTrue(any(p.endswith(".cache/discord") for p in all_p))
+        self.assertTrue(any(p.endswith(".config/discord") for p in all_p))
+        for forbidden in (".ssh", ".gemini", "Projekt_K"):
+            self.assertFalse(any(p.endswith(forbidden) for p in all_p))
+        self.assertFalse(pam._is_safe_user_purge_path(fake_home, fake_home))
+        self.assertFalse(pam._is_safe_user_purge_path(fake_home / ".config", fake_home))
+        self.assertFalse(pam._is_safe_user_purge_path(fake_home / ".ssh", fake_home))
+        self.assertFalse(pam._is_safe_user_purge_path(fake_home / ".gemini", fake_home))
+        self.assertFalse(pam._is_safe_user_purge_path(fake_home / "Projekt_K", fake_home))
+
+        # 4. uninstall_app dry-run (keep_data vs purge) & blocage protected
+        ok_k, msg_k = pam.uninstall_app(disc_entry, mode="keep_data", dry_run=True, home_dir=fake_home)
+        self.assertTrue(ok_k)
+        self.assertIn("pacman -Rns", msg_k)
+        self.assertNotIn("purge ", msg_k)
+
+        ok_pu, msg_pu = pam.uninstall_app(disc_entry, mode="purge", dry_run=True, home_dir=fake_home)
+        self.assertTrue(ok_pu)
+        self.assertIn("purge ", msg_pu)
+
+        fp_entry = next(a for a in found if a["source"] == "flatpak")
+        ok_fp, msg_fp = pam.uninstall_app(fp_entry, mode="purge", dry_run=True, home_dir=fake_home)
+        self.assertTrue(ok_fp)
+        self.assertIn("--delete-data", msg_fp)
+
+        pk_entry = next(a for a in found if a["source"] == "project_k")
+        ok_prot, _msg_prot = pam.uninstall_app(pk_entry, mode="purge", dry_run=True, home_dir=fake_home)
+        self.assertFalse(ok_prot)
+
+        orphan_entry = next(a for a in found if a["source"] == "orphan")
+        ok_or, msg_or = pam.uninstall_app(orphan_entry, mode="keep_data", dry_run=True, home_dir=fake_home)
+        self.assertTrue(ok_or)
+        self.assertIn("ghost.desktop", msg_or)
+
+        # 5. UI SettingsWindow onglet "apps" : largeur <= 780, filtres/recherche, zéro glyphe tofu/SMP
+        set_path = REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py"
+        set_spec = importlib.util.spec_from_file_location("pk_settings_apps_test", str(set_path))
+        assert set_spec and set_spec.loader
+        set_mod = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(set_mod)
+        self.assertIn("apps", set_mod.VALID_PAGES)
+
+        te = ThemeEngine(dry_run=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            swin = set_mod.SettingsWindow(theme_engine=te, standalone=False, initial_page="apps")
+            self.addCleanup(swin.destroy)
+            swin.show_all()
+            smw, _snw = swin.get_preferred_width()
+            self.assertLessEqual(smw, 780, f"Settings width {smw} > 780 with apps page")
+            self.assertEqual(swin.stack.get_visible_child_name(), "apps")
+            self.assertIn("apps", swin._nav_btns)
+            swin._set_apps_filter("aur")
+            self.assertTrue(all(a["source"] == "aur" for a in swin._filtered_apps()))
+            swin._set_apps_filter("all")
+            swin.entry_apps_search.set_text("discord")
+            self.assertEqual([a["pkg_name"] for a in swin._filtered_apps()], ["discord"])
+
+        tofu_chars = set("\u26d3\u2728\U0001f399\U0001f4bb\U0001f4c1\U0001f4c2\U0001f4cb\U0001f4cc\U0001f507\U0001f50a\U0001f5d1\U0001f6e1📶🖥🖱🌙📡")
+        for fp in (REPO_ROOT / "app" / "pk_apps_manager.py", set_path):
+            txt = fp.read_text(encoding="utf-8")
+            smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
+            self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
+
 
 if __name__ == "__main__":
     unittest.main()

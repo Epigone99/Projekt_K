@@ -88,6 +88,13 @@ from app.pk_sysutils import (  # noqa: E402
     toggle_mute,
     toggle_wifi,
 )
+from app.pk_apps_manager import (  # noqa: E402
+    SOURCE_LABELS,
+    find_app_user_paths,
+    format_size_bytes,
+    list_installed_apps,
+    uninstall_app,
+)
 from app.pk_viewer import BaseMinimalViewerWindow  # noqa: E402
 from app.pk_widgets import CyberSwitch, SegmentedSlider  # noqa: E402
 from app.theme_engine import ACCENT_PRESETS, ThemeEngine, _hex_to_rgb  # noqa: E402
@@ -101,6 +108,7 @@ VALID_PAGES = (
     "mouse",
     "keyboard",
     "appearance",
+    "apps",
     "system",
 )
 
@@ -302,6 +310,87 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 font-weight: bold;
                 color: #ffffff;
             }
+            .pk-app-row {
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                background-color: rgba(255, 255, 255, 0.025);
+                border-radius: 8px;
+                padding: 7px 10px;
+                margin-bottom: 5px;
+            }
+            .pk-app-row:hover {
+                border-color: rgba(255, 255, 255, 0.18);
+                background-color: rgba(255, 255, 255, 0.045);
+            }
+            .pk-src-badge {
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 9px;
+                font-weight: bold;
+                letter-spacing: 0.4px;
+                border: 1px solid rgba(255, 255, 255, 0.20);
+                background-color: rgba(255, 255, 255, 0.08);
+                color: #e4e4e7;
+            }
+            .pk-src-pacman {
+                background-color: rgba(56, 189, 248, 0.16);
+                border-color: rgba(56, 189, 248, 0.45);
+                color: #bae6fd;
+            }
+            .pk-src-aur {
+                background-color: rgba(168, 85, 247, 0.18);
+                border-color: rgba(168, 85, 247, 0.48);
+                color: #e9d5ff;
+            }
+            .pk-src-flatpak {
+                background-color: rgba(34, 197, 94, 0.16);
+                border-color: rgba(34, 197, 94, 0.42);
+                color: #bbf7d0;
+            }
+            .pk-src-snap {
+                background-color: rgba(251, 146, 60, 0.16);
+                border-color: rgba(251, 146, 60, 0.45);
+                color: #fed7aa;
+            }
+            .pk-src-appimage {
+                background-color: rgba(234, 179, 8, 0.16);
+                border-color: rgba(234, 179, 8, 0.45);
+                color: #fef08a;
+            }
+            .pk-src-manual {
+                background-color: rgba(244, 114, 182, 0.16);
+                border-color: rgba(244, 114, 182, 0.42);
+                color: #fbcfe8;
+            }
+            .pk-src-steam {
+                background-color: rgba(96, 165, 250, 0.16);
+                border-color: rgba(96, 165, 250, 0.45);
+                color: #bfdbfe;
+            }
+            .pk-src-projectk {
+                background-color: rgba(255, 255, 255, 0.12);
+                border-color: rgba(255, 255, 255, 0.34);
+                color: #f4f4f5;
+            }
+            .pk-src-orphan {
+                background-color: rgba(248, 113, 113, 0.16);
+                border-color: rgba(248, 113, 113, 0.48);
+                color: #fecaca;
+            }
+            button.pk-btn-danger {
+                background-image: none;
+                background-color: rgba(239, 68, 68, 0.16);
+                border: 1px solid rgba(239, 68, 68, 0.48);
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 10.5px;
+                font-weight: bold;
+                color: #fecaca;
+            }
+            button.pk-btn-danger:hover {
+                background-color: rgba(239, 68, 68, 0.30);
+                border-color: rgba(248, 113, 113, 0.85);
+                color: #ffffff;
+            }
             """
         )
         scr = Gdk.Screen.get_default()
@@ -340,6 +429,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
             ("mouse", "▸ Souris & Pavé", self._build_mouse_page()),
             ("keyboard", "⌨ Clavier & Racc.", self._build_keyboard_page()),
             ("appearance", "◆ Apparence", self._build_appearance_page()),
+            ("apps", "□ Applications", self._build_apps_page()),
             ("system", "❖ Système & MÀJ", self._build_system_page()),
         ]
         for pid, label, widget in pages:
@@ -382,6 +472,8 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 self._refresh_sound_async(force=False)
             elif pid == "power":
                 self._refresh_power_async(force=False)
+            elif pid == "apps":
+                self._refresh_apps_async(force=False)
             elif pid == "system":
                 self._refresh_system_async(force=False)
 
@@ -1445,6 +1537,359 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_bar.pack_start(fx_row, False, False, 0)
         page.pack_start(c_bar, False, False, 0)
         return page
+
+    # ── 8b. APPLICATIONS INSTALLÉES & DÉSINSTALLATION ───────────────────
+    def _build_apps_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        page.set_border_width(14)
+
+        self._apps_all: List[Dict[str, Any]] = []
+        self._apps_filter: str = "all"
+        self._apps_include_deps: bool = False
+        self._apps_visible_limit: int = 80
+        self._apps_filter_btns: Dict[str, Gtk.Button] = {}
+        self._apps_loaded: bool = False
+
+        c_apps = self._make_card("APPLICATIONS INSTALLÉES")
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_apps_summary = Gtk.Label(label="Clique sur ↻ ou ouvre l'onglet pour scanner...", xalign=0)
+        self.lbl_apps_summary.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_apps_summary.set_max_width_chars(40)
+        self.lbl_apps_summary.get_style_context().add_class("pk-muted")
+        hdr.pack_start(self.lbl_apps_summary, True, True, 0)
+
+        self.btn_apps_refresh = Gtk.Button(label="↻")
+        self.btn_apps_refresh.set_tooltip_text("Rescanner les applications installées")
+        self.btn_apps_refresh.get_style_context().add_class("pk-tag")
+        self.btn_apps_refresh.connect("clicked", lambda *_: self._refresh_apps_async(force=True))
+        hdr.pack_end(self.btn_apps_refresh, False, False, 0)
+        c_apps.pack_start(hdr, False, False, 0)
+
+        self.entry_apps_search = Gtk.Entry()
+        self.entry_apps_search.set_placeholder_text("Filtrer par nom, paquet ou source...")
+        self.entry_apps_search.set_width_chars(24)
+        self.entry_apps_search.connect(
+            "changed",
+            lambda *_: self._debounce("apps_search", 120, self._on_apps_search_changed),
+        )
+        c_apps.pack_start(self.entry_apps_search, False, False, 0)
+
+        fb = Gtk.FlowBox()
+        fb.set_selection_mode(Gtk.SelectionMode.NONE)
+        fb.set_homogeneous(False)
+        fb.set_column_spacing(5)
+        fb.set_row_spacing(5)
+        fb.set_max_children_per_line(8)
+        fb.set_min_children_per_line(2)
+        filters = [
+            ("all", "TOUT"),
+            ("gui", "APPS GUI"),
+            ("pacman", "PACMAN"),
+            ("aur", "AUR"),
+            ("manual", "MANUEL"),
+            ("project_k", "PROJECT_K"),
+            ("orphan", "ORPHELINS"),
+        ]
+        for fid, flbl in filters:
+            bf = Gtk.Button(label=flbl)
+            bf.get_style_context().add_class("pk-tag-active" if fid == "all" else "pk-tag")
+            bf.connect("clicked", lambda *_, f=fid: self._set_apps_filter(f))
+            self._apps_filter_btns[fid] = bf
+            fb.add(bf)
+
+        self.btn_apps_deps = Gtk.Button(label="+ Dépendances")
+        self.btn_apps_deps.get_style_context().add_class("pk-tag")
+        self.btn_apps_deps.set_tooltip_text("Inclure aussi les paquets système installés en tant que dépendances")
+        self.btn_apps_deps.connect("clicked", self._toggle_apps_deps)
+        fb.add(self.btn_apps_deps)
+        c_apps.pack_start(fb, False, False, 0)
+
+        self.lbl_apps_breakdown = Gtk.Label(label="", xalign=0)
+        self.lbl_apps_breakdown.set_line_wrap(True)
+        self.lbl_apps_breakdown.set_max_width_chars(52)
+        self.lbl_apps_breakdown.get_style_context().add_class("pk-muted")
+        c_apps.pack_start(self.lbl_apps_breakdown, False, False, 0)
+
+        self.apps_list_box = Gtk.ListBox()
+        self.apps_list_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        c_apps.pack_start(self.apps_list_box, True, True, 0)
+
+        self.btn_apps_more = Gtk.Button(label="Afficher plus...")
+        self.btn_apps_more.get_style_context().add_class("pk-tag")
+        self.btn_apps_more.connect("clicked", self._show_more_apps)
+        self.btn_apps_more.set_no_show_all(True)
+        c_apps.pack_start(self.btn_apps_more, False, False, 0)
+
+        page.pack_start(c_apps, True, True, 0)
+
+        if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+            self._apps_all = list_installed_apps(include_deps=False, dry_run=True)
+            self._apps_loaded = True
+            self._render_apps_list()
+
+        return page
+
+    def _on_apps_search_changed(self) -> None:
+        self._apps_visible_limit = 80
+        self._render_apps_list()
+
+    def _set_apps_filter(self, fid: str) -> None:
+        self._apps_filter = fid
+        self._apps_visible_limit = 80
+        for k, b in self._apps_filter_btns.items():
+            ctx = b.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if k == fid else "pk-tag")
+        self._render_apps_list()
+
+    def _toggle_apps_deps(self, *_args: Any) -> None:
+        self._apps_include_deps = not self._apps_include_deps
+        ctx = self.btn_apps_deps.get_style_context()
+        ctx.remove_class("pk-tag-active")
+        ctx.remove_class("pk-tag")
+        ctx.add_class("pk-tag-active" if self._apps_include_deps else "pk-tag")
+        self._apps_visible_limit = 80
+        self._refresh_apps_async(force=True)
+
+    def _show_more_apps(self, *_args: Any) -> None:
+        self._apps_visible_limit += 80
+        self._render_apps_list()
+
+    def _refresh_apps_async(self, force: bool = True) -> None:
+        if not self._should_refresh("apps", force=force, min_interval_s=8.0) and self._apps_loaded:
+            return
+        self.lbl_apps_summary.set_text("Analyse des applications installées...")
+        inc_deps = self._apps_include_deps
+
+        def _scan() -> List[Dict[str, Any]]:
+            return list_installed_apps(
+                include_deps=inc_deps,
+                dry_run=(self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1"),
+            )
+
+        def _done(items: List[Dict[str, Any]]) -> None:
+            self._apps_all = items
+            self._apps_loaded = True
+            self._render_apps_list()
+
+        self._run_bg(_scan, _done)
+
+    def _filtered_apps(self) -> List[Dict[str, Any]]:
+        q = self.entry_apps_search.get_text().strip().lower() if hasattr(self, "entry_apps_search") else ""
+        flt = self._apps_filter
+        out: List[Dict[str, Any]] = []
+        for a in self._apps_all:
+            src = a.get("source", "")
+            if flt == "gui" and not a.get("is_gui"):
+                continue
+            elif flt == "manual" and src not in ("manual", "appimage", "steam"):
+                continue
+            elif flt in ("pacman", "aur", "project_k", "orphan") and src != flt:
+                continue
+            if q:
+                hay = f"{a.get('name', '')} {a.get('pkg_name', '')} {a.get('description', '')} {a.get('install_detail', '')} {SOURCE_LABELS.get(src, src)}".lower()
+                if q not in hay:
+                    continue
+            out.append(a)
+        return out
+
+    def _render_apps_list(self) -> None:
+        if not hasattr(self, "apps_list_box"):
+            return
+        for ch in list(self.apps_list_box.get_children()):
+            self.apps_list_box.remove(ch)
+
+        counts: Dict[str, int] = {}
+        for a in self._apps_all:
+            s = str(a.get("source", "other"))
+            counts[s] = counts.get(s, 0) + 1
+        parts = [f"{SOURCE_LABELS.get(k, k.upper())} : {v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        self.lbl_apps_breakdown.set_text("  ·  ".join(parts) if parts else "")
+
+        filtered = self._filtered_apps()
+        total = len(self._apps_all)
+        shown = filtered[: self._apps_visible_limit]
+        self.lbl_apps_summary.set_text(f"{len(filtered)} / {total} entrée(s) affichée(s)")
+
+        if not shown:
+            empty = Gtk.Label(label="Aucune application ne correspond à ce filtre.", xalign=0.5)
+            empty.get_style_context().add_class("pk-muted")
+            empty.set_margin_top(12)
+            empty.set_margin_bottom(12)
+            row = Gtk.ListBoxRow()
+            row.add(empty)
+            self.apps_list_box.add(row)
+        else:
+            for entry in shown:
+                self.apps_list_box.add(self._make_app_row(entry))
+
+        self.apps_list_box.show_all()
+        rem = len(filtered) - len(shown)
+        if rem > 0:
+            self.btn_apps_more.set_label(f"Afficher plus ({rem} restante(s))...")
+            self.btn_apps_more.show()
+        else:
+            self.btn_apps_more.hide()
+
+    def _make_app_row(self, entry: Dict[str, Any]) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.get_style_context().add_class("pk-app-row")
+
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        lbl_name = Gtk.Label(label=str(entry.get("name", "?")), xalign=0)
+        lbl_name.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_name.set_max_width_chars(22)
+        lbl_name.set_attributes(None)
+        lbl_name.set_markup(f"<b>{GLib.markup_escape_text(str(entry.get('name', '?')))}</b>")
+        top.pack_start(lbl_name, False, False, 0)
+
+        src = str(entry.get("source", ""))
+        lbl_badge = Gtk.Label(label=SOURCE_LABELS.get(src, src.upper()))
+        bctx = lbl_badge.get_style_context()
+        bctx.add_class("pk-src-badge")
+        bctx.add_class(f"pk-src-{src.replace('_', '')}")
+        top.pack_start(lbl_badge, False, False, 0)
+
+        ver = str(entry.get("version", ""))
+        if ver:
+            lbl_ver = Gtk.Label(label=ver, xalign=0)
+            lbl_ver.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl_ver.set_max_width_chars(12)
+            lbl_ver.get_style_context().add_class("pk-muted")
+            top.pack_start(lbl_ver, False, False, 0)
+
+        left.pack_start(top, False, False, 0)
+
+        detail = str(entry.get("install_detail") or entry.get("description") or "")
+        lbl_det = Gtk.Label(label=detail, xalign=0)
+        lbl_det.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_det.set_max_width_chars(46)
+        lbl_det.get_style_context().add_class("pk-muted")
+        left.pack_start(lbl_det, False, False, 0)
+        box.pack_start(left, True, True, 0)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sz_lbl = Gtk.Label(label=str(entry.get("size_human", "—")), xalign=1)
+        sz_lbl.get_style_context().add_class("pk-muted")
+        right.pack_start(sz_lbl, False, False, 0)
+
+        if entry.get("protected"):
+            p_lbl = Gtk.Label(label="INTÉGRÉ" if src == "project_k" else "SYSTÈME")
+            p_lbl.get_style_context().add_class("pk-src-badge")
+            p_lbl.set_tooltip_text("Protégé pour préserver la stabilité de l'OS.")
+            right.pack_start(p_lbl, False, False, 0)
+        else:
+            b_lbl = "Retirer" if src in ("orphan", "steam") else "Désinstaller"
+            btn_rm = Gtk.Button(label=b_lbl)
+            btn_rm.get_style_context().add_class("pk-btn-danger")
+            btn_rm.connect("clicked", lambda b, e=entry: self._confirm_uninstall_app(e, b))
+            right.pack_start(btn_rm, False, False, 0)
+
+        box.pack_end(right, False, False, 0)
+        row.add(box)
+        return row
+
+    def _confirm_uninstall_app(self, entry: Dict[str, Any], trigger_btn: Optional[Gtk.Button] = None) -> None:
+        src = str(entry.get("source", ""))
+        name = str(entry.get("name", ""))
+        is_shortcut_only = src in ("orphan", "steam")
+        user_paths = {"cache": [], "config_data": []} if is_shortcut_only else find_app_user_paths(entry)
+        cache_bytes = sum(int(x.get("size_bytes", 0)) for x in user_paths["cache"])
+        cfg_bytes = sum(int(x.get("size_bytes", 0)) for x in user_paths["config_data"])
+
+        dlg = Gtk.Dialog(
+            title=f"Désinstaller {name}",
+            transient_for=self,
+            modal=True,
+        )
+        dlg.get_style_context().add_class("pk-root")
+        dlg.set_default_size(480, -1)
+        content = dlg.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(14)
+
+        lbl_head = Gtk.Label(xalign=0)
+        lbl_head.set_markup(f"<b>{GLib.markup_escape_text(name)}</b>  ({GLib.markup_escape_text(SOURCE_LABELS.get(src, src.upper()))} · {GLib.markup_escape_text(str(entry.get('version', '')))})")
+        content.pack_start(lbl_head, False, False, 0)
+
+        lbl_det = Gtk.Label(label=f"Origine : {entry.get('install_detail', '')}\nTaille installée : {entry.get('size_human', '—')}", xalign=0)
+        lbl_det.set_line_wrap(True)
+        lbl_det.get_style_context().add_class("pk-muted")
+        content.pack_start(lbl_det, False, False, 0)
+
+        req_by = entry.get("required_by") or []
+        if req_by:
+            lbl_warn = Gtk.Label(
+                label=f"Attention : requis par {', '.join(req_by[:8])}" + ("..." if len(req_by) > 8 else ""),
+                xalign=0,
+            )
+            lbl_warn.set_line_wrap(True)
+            lbl_warn.get_style_context().add_class("pk-src-orphan")
+            content.pack_start(lbl_warn, False, False, 0)
+
+        if not is_shortcut_only:
+            lines: List[str] = []
+            lines.append(f"Config & données perso : {format_size_bytes(cfg_bytes)} ({len(user_paths['config_data'])} dossier(s))")
+            for item in user_paths["config_data"][:5]:
+                lines.append("  - " + str(item["path"]).replace(str(Path.home()), "~") + f" ({item['size_human']})")
+            lines.append(f"Cache : {format_size_bytes(cache_bytes)} ({len(user_paths['cache'])} dossier(s))")
+            for item in user_paths["cache"][:5]:
+                lines.append("  - " + str(item["path"]).replace(str(Path.home()), "~") + f" ({item['size_human']})")
+            lbl_paths = Gtk.Label(label="\n".join(lines), xalign=0)
+            lbl_paths.set_line_wrap(True)
+            lbl_paths.set_max_width_chars(56)
+            lbl_paths.get_style_context().add_class("pk-muted")
+            content.pack_start(lbl_paths, False, False, 0)
+
+            lbl_hint = Gtk.Label(
+                label="Garder réglages préserve tes profils/préférences si tu réinstalles ; Purger tout libère aussi config & cache.",
+                xalign=0,
+            )
+            lbl_hint.set_line_wrap(True)
+            lbl_hint.set_max_width_chars(56)
+            lbl_hint.get_style_context().add_class("pk-muted")
+            content.pack_start(lbl_hint, False, False, 0)
+
+        btn_cancel = dlg.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        btn_cancel.get_style_context().add_class("pk-tag")
+        if is_shortcut_only:
+            btn_ok = dlg.add_button("Supprimer le raccourci", Gtk.ResponseType.OK)
+            btn_ok.get_style_context().add_class("pk-btn-danger")
+        else:
+            btn_keep = dlg.add_button("Désinstaller (garder réglages)", 1)
+            btn_keep.get_style_context().add_class("pk-tag")
+            btn_purge = dlg.add_button("Purger tout (+ config & cache)", 2)
+            btn_purge.get_style_context().add_class("pk-btn-danger")
+
+        dlg.show_all()
+        resp = dlg.run()
+        dlg.destroy()
+
+        if resp not in (1, 2, Gtk.ResponseType.OK):
+            return
+        mode = "purge" if resp == 2 else "keep_data"
+        if trigger_btn is not None:
+            trigger_btn.set_sensitive(False)
+            trigger_btn.set_label("Suppression...")
+        self.lbl_status.set_text(f"suppression de {name}...")
+
+        dry = self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1"
+
+        def _do() -> Tuple[bool, str]:
+            return uninstall_app(entry, mode=mode, dry_run=dry)
+
+        def _done(res: Tuple[bool, str]) -> None:
+            _ok, msg = res
+            self.lbl_status.set_text(msg)
+            self._refresh_apps_async(force=True)
+
+        self._run_bg(_do, _done)
 
     # ── 9. SYSTÈME & MISES À JOUR (séparé de Apparence) ─────────────────
     def _build_system_page(self) -> Gtk.Widget:
@@ -2583,7 +3028,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Project_K — Paramètres OS")
-    parser.add_argument("--page", type=str, default="appearance", help="Onglet initial (network|bluetooth|displays|sound|power|mouse|keyboard|appearance|system)")
+    parser.add_argument("--page", type=str, default="appearance", help="Onglet initial (network|bluetooth|displays|sound|power|mouse|keyboard|appearance|apps|system)")
     parser.add_argument("--self-test", "--check", dest="self_test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
