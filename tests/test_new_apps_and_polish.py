@@ -4042,6 +4042,72 @@ Install Reason  : Installed as a dependency for another package
             self.assertEqual(win.entry_prompt.get_selection_bounds(), ())
             self.assertIs(win.get_focus(), win.entry_prompt)
 
+    def test_global_dark_gtk_css_no_white_boxes_across_apps(self) -> None:
+        from unittest import mock
+
+        from app.pk_agent import AgentWindow
+        from app.theme_engine import ThemeEngine
+
+        te = ThemeEngine(dry_run=True)
+        css = te.build_gtk_css()
+        for selector in ("notebook > stack", "notebook > header", "list, list row", "entry, searchentry, spinbutton", "calendar, calendar.view"):
+            self.assertIn(selector, css, f"Missing dark CSS selector: {selector}")
+
+        prov = Gtk.CssProvider()
+        prov.load_from_data(css.encode("utf-8"))
+        scr = Gdk.Screen.get_default()
+        if scr is not None:
+            Gtk.StyleContext.add_provider_for_screen(scr, prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+        w_chk = Gtk.Window()
+        b_chk = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        w_chk.add(b_chk)
+        for name, widget in (
+            ("ListBox", Gtk.ListBox()),
+            ("Entry", Gtk.Entry()),
+            ("SearchEntry", Gtk.SearchEntry()),
+            ("SpinButton", Gtk.SpinButton()),
+        ):
+            b_chk.pack_start(widget, False, False, 0)
+            w_chk.show_all()
+            bg = widget.get_style_context().get_background_color(Gtk.StateFlags.NORMAL)
+            lum = (bg.red + bg.green + bg.blue) / 3.0
+            self.assertTrue(bg.alpha == 0.0 or lum < 0.25, f"{name} still white: rgba=({bg.red},{bg.green},{bg.blue},{bg.alpha})")
+        w_chk.destroy()
+
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            aw = AgentWindow(theme_engine=te, standalone=False)
+            self.addCleanup(aw.destroy)
+            ch = aw.view_stack.get_child_by_name("connect")
+            off = Gtk.OffscreenWindow()
+            off.set_default_size(460, 400)
+            off.get_style_context().add_class("pk-root")
+            aw.view_stack.remove(ch)
+            off.add(ch)
+            off.show_all()
+            for _ in range(4):
+                while Gtk.events_pending():
+                    Gtk.main_iteration()
+            pb = off.get_pixbuf()
+            self.assertIsNotNone(pb)
+            pw, ph, rs, nch = pb.get_width(), pb.get_height(), pb.get_rowstride(), pb.get_n_channels()
+            px = pb.get_pixels()
+            pure_w = lgray = tot = 0
+            for y in range(0, ph, max(1, ph // 50)):
+                for x in range(0, pw, max(1, pw // 50)):
+                    i = y * rs + x * nch
+                    r, g, b = px[i], px[i + 1], px[i + 2]
+                    tot += 1
+                    if r >= 250 and g >= 250 and b >= 250:
+                        pure_w += 1
+                    elif 200 <= r < 240 and 200 <= g < 240 and 200 <= b < 240:
+                        lgray += 1
+            off.remove(ch)
+            aw.view_stack.add_named(ch, "connect")
+            off.destroy()
+            self.assertLess(pure_w / tot, 0.02)
+            self.assertLess(lgray / tot, 0.04)
+
 
 if __name__ == "__main__":
     unittest.main()

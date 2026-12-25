@@ -1660,14 +1660,35 @@ class SpatialRoomWindow(Gtk.Window):
             background-color: alpha({ac}, 0.22);
         }}
         .sb-entry, .sb-textview, .sb-textview text, .sb-textview:disabled text {{
+            background-image: none;
             background-color: rgba(8, 10, 14, 0.96);
             color: #f8fafc;
             caret-color: {ac};
             border: 1px solid alpha({ac}, 0.34);
             border-radius: 6px;
+            box-shadow: none;
             font-family: "JetBrains Mono", monospace;
             font-size: 11.5px;
             padding: 5px 8px;
+        }}
+        menu, .menu {{
+            background-image: none;
+            background-color: rgba({bg_r}, {bg_g}, {bg_b}, 0.96);
+            border: 1px solid alpha({ac}, 0.34);
+            border-radius: 8px;
+            padding: 4px;
+            color: #f8fafc;
+        }}
+        menuitem {{
+            background-image: none;
+            background-color: transparent;
+            color: #f8fafc;
+            border-radius: 5px;
+            padding: 5px 10px;
+        }}
+        menuitem:hover {{
+            background-color: alpha({ac}, 0.20);
+            color: {ac};
         }}
         .sb-entry selection, .sb-textview text selection {{
             background-color: {ac};

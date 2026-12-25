@@ -488,6 +488,144 @@ class ThemeEngine:
             font-size: 11.5px;
             letter-spacing: 0.15px;
         }}
+        viewport, scrolledwindow, scrolledwindow junction,
+        scrolledwindow undershoot, scrolledwindow overshoot {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+        }}
+        frame > border, expander > title {{
+            background-image: none;
+            background-color: transparent;
+            border-color: rgba({ar}, {ag}, {ab}, 0.16);
+            color: {c['fg']};
+        }}
+        list, list row, list row:hover, list row:selected,
+        flowbox, flowboxchild, flowboxchild:hover, flowboxchild:selected {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+            outline: none;
+        }}
+        list row:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.06);
+        }}
+        list row:selected {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.16);
+        }}
+        notebook, notebook > stack, notebook > stack:not(:only-child) {{
+            background-image: none;
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.28, opacity * 0.56):.2f});
+            color: {c['fg']};
+            border: none;
+            box-shadow: none;
+        }}
+        notebook > header {{
+            background-image: none;
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.36, opacity * 0.68):.2f});
+            border: none;
+            border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
+            box-shadow: none;
+            padding: 2px 4px 0px 4px;
+        }}
+        notebook > header > tabs, notebook > header > tabs > arrow {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            color: {c['fg_muted']};
+        }}
+        notebook > header > tabs > tab {{
+            background-image: none;
+            background-color: transparent;
+            color: {c['fg_muted']};
+            border: 1px solid transparent;
+            border-bottom: none;
+            border-radius: {pill_rad}px {pill_rad}px 0px 0px;
+            padding: 5px 12px;
+            margin: 0px 2px;
+            box-shadow: none;
+            text-shadow: none;
+        }}
+        notebook > header > tabs > tab:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.08);
+            color: {c['fg']};
+        }}
+        notebook > header > tabs > tab:checked {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.14);
+            border-color: rgba({ar}, {ag}, {ab}, 0.30);
+            border-bottom: 2px solid {c['accent']};
+            color: {c['accent']};
+            font-weight: bold;
+        }}
+        button {{
+            background-image: none;
+            background-color: rgba({ar}, {ag}, {ab}, 0.07);
+            color: {c['fg']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
+            border-radius: {pill_rad}px;
+            box-shadow: none;
+            text-shadow: none;
+        }}
+        button:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.14);
+            border-color: rgba({ar}, {ag}, {ab}, 0.32);
+            color: {c['accent']};
+        }}
+        button:disabled {{
+            background-color: rgba({pr}, {pgr}, {pb}, 0.30);
+            color: rgba({fr}, {fg_c}, {fb}, 0.38);
+            border-color: rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        entry, searchentry, spinbutton {{
+            background-image: none;
+            background-color: rgba(0, 0, 0, 0.28);
+            color: {c['fg']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
+            border-radius: {pill_rad}px;
+            padding: 4px 8px;
+            box-shadow: none;
+            caret-color: {c['accent']};
+        }}
+        entry:focus, searchentry:focus, spinbutton:focus {{
+            border-color: rgba({ar}, {ag}, {ab}, 0.52);
+            background-color: rgba(0, 0, 0, 0.36);
+            outline: none;
+            box-shadow: none;
+        }}
+        entry:disabled, searchentry:disabled, spinbutton:disabled {{
+            background-color: rgba(0, 0, 0, 0.16);
+            color: rgba({fr}, {fg_c}, {fb}, 0.45);
+        }}
+        calendar, calendar.view, calendar.header {{
+            background-image: none;
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.42, opacity * 0.78):.2f});
+            color: {c['fg']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
+            border-radius: {pill_rad}px;
+        }}
+        calendar.button {{
+            background-image: none;
+            background-color: transparent;
+            color: {c['accent']};
+            border: none;
+        }}
+        calendar:selected {{
+            background-color: {c['accent']};
+            color: {accent_fg};
+            border-radius: 4px;
+        }}
+        infobar, infobar > box {{
+            background-image: none;
+            background-color: rgba({pr}, {pgr}, {pb}, 0.85);
+            color: {c['fg']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
+        }}
+        label selection, entry selection, textview text selection {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.28);
+            color: {c['fg']};
+        }}
         window.csd {{
             background-color: transparent;
             box-shadow: none;
@@ -558,7 +696,7 @@ class ThemeEngine:
             color: #f8fafc;
             background-color: rgba(239, 68, 68, 0.85);
         }}
-        treeview.view {{
+        treeview, treeview.view {{
             background-color: transparent;
             color: {c['fg']};
         }}
@@ -1149,7 +1287,7 @@ class ThemeEngine:
         searchentry.pk-minimal-entry image {{
             color: {c['fg_muted']};
         }}
-        textview, textview text {{
+        textview, textview text, textview border {{
             background-color: transparent;
             color: {c['fg']};
             font-family: inherit;
@@ -1429,6 +1567,75 @@ filechooserwidget {{
     color: {c['fg']};
     border-color: rgba({ar}, {ag}, {ab}, 0.36);
 }}
+notebook,
+notebook > stack,
+notebook > stack:not(:only-child) {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.88);
+    color: {c['fg']};
+    border: none;
+}}
+notebook > header {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.94);
+    border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
+}}
+notebook > header > tabs > tab {{
+    background-image: none;
+    background-color: transparent;
+    color: {c['fg_muted']};
+    border: none;
+    padding: 5px 10px;
+}}
+notebook > header > tabs > tab:checked {{
+    color: {c['accent']};
+    border-bottom: 2px solid {c['accent']};
+}}
+list, list row, flowbox, flowboxchild {{
+    background-image: none;
+    background-color: transparent;
+    color: {c['fg']};
+    border: none;
+}}
+entry, searchentry, spinbutton {{
+    background-image: none;
+    background-color: rgba(0, 0, 0, 0.34);
+    color: {c['fg']};
+    border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
+    border-radius: {max(3, radius)}px;
+    box-shadow: none;
+}}
+textview, textview text {{
+    background-color: transparent;
+    color: {c['fg']};
+}}
+menu, popover, popover.background {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.95);
+    color: {c['fg']};
+    border: 1px solid rgba({ar}, {ag}, {ab}, 0.24);
+}}
+menuitem, menuitem:hover {{
+    background-image: none;
+    color: {c['fg']};
+}}
+menuitem:hover {{
+    background-color: rgba({ar}, {ag}, {ab}, 0.16);
+    color: {c['accent']};
+}}
+calendar, calendar.view, calendar.header {{
+    background-image: none;
+    background-color: rgba({pr}, {pgr}, {pb}, 0.92);
+    color: {c['fg']};
+}}
+dialog button {{
+    background-image: none;
+    background-color: rgba({ar}, {ag}, {ab}, 0.08);
+    color: {c['fg']};
+    border: 1px solid rgba({ar}, {ag}, {ab}, 0.20);
+    border-radius: {max(3, radius)}px;
+    box-shadow: none;
+}}
 filechooser headerbar,
 dialog headerbar {{
     background-image: none;
@@ -1472,6 +1679,13 @@ scrollbar slider {{
 }}
 """
         gtk_css_path.write_text(gtk_css_content, encoding="utf-8")
+        if not self.dry_run:
+            home_gtk_css = Path.home() / ".config" / "gtk-3.0" / "gtk.css"
+            try:
+                if home_gtk_css.parent.is_dir() and home_gtk_css.resolve() != gtk_css_path.resolve():
+                    home_gtk_css.write_text(gtk_css_content, encoding="utf-8")
+            except OSError:
+                pass
 
         # 4. Hyprlock Theme Colors
         lock_dir = self.export_root / "overlay-os" / "lock"

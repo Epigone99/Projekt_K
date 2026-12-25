@@ -2223,6 +2223,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         sc_nb.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         nb = Gtk.Notebook()
         nb.set_tab_pos(Gtk.PositionType.TOP)
+        nb.set_show_border(False)
         self._connect_notebook = nb
         sc_nb.add(nb)
         box.pack_start(sc_nb, True, True, 2)
