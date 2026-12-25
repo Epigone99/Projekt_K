@@ -4318,6 +4318,11 @@ Install Reason  : Installed as a dependency for another package
             self.assertEqual(by_id["host"]["owner"], "me")
             self.assertEqual(by_id["app_1"]["owner"], "me")
             self.assertEqual(by_id["lan_2"]["owner"], "other")
+            self.assertEqual(by_id["lan_5"]["owner"], "other")
+            self.assertFalse(by_id["lan_5"]["online"])
+            self.assertTrue(by_id["lan_2"]["online"])
+            self.assertEqual(g["meta"]["online_lan_count"], 4)
+            self.assertEqual(g["meta"]["total_lan_count"], 5)
             self.assertEqual(by_id["wan"]["owner"], "external")
             self.assertEqual(by_id["rem_1"]["owner"], "external")
 
@@ -4333,8 +4338,12 @@ Install Reason  : Installed as a dependency for another package
             self.assertEqual(set(layouts["topology"].keys()), node_ids)
             self.assertEqual(set(layouts["external"].keys()), node_ids)
             self.assertEqual(set(layouts["radar"].keys()), node_ids)
-            proj = nm.project_point_3d((0.0, 0.25, 0.0), (0.0, 0.5, 0.0), 0.4, 0.4, 9.8, 960.0, 540.0)
-            self.assertIsNotNone(proj)
+            # Repère 3D : +Z (arrière-plan) doit être plus loin (z2 >) et plus haut à l'écran (sy <) que -Z (premier plan) à pitch > 0
+            proj_front = nm.project_point_3d((0.0, 0.0, -3.0), (0.0, 0.0, 0.0), 0.0, 0.44, 14.0, 960.0, 540.0)
+            proj_back = nm.project_point_3d((0.0, 0.0, 3.0), (0.0, 0.0, 0.0), 0.0, 0.44, 14.0, 960.0, 540.0)
+            assert proj_front is not None and proj_back is not None
+            self.assertGreater(proj_back[2], proj_front[2])
+            self.assertLess(proj_back[1], proj_front[1])
 
             te = ThemeEngine(dry_run=True)
             win = nm.NetMap3DWindow(theme_engine=te, standalone=False, dry_run=True)
@@ -4346,10 +4355,51 @@ Install Reason  : Installed as a dependency for another package
             while Gtk.events_pending():
                 Gtk.main_iteration()
             win.canvas.size_allocate(rect)
-            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
-            win._on_draw(win.canvas, cairo.Context(surf))
-            self.assertTrue(any(bytes(surf.get_data())), "NetMap3D rendered empty frame")
 
+            # Mode "En ligne uniquement" actif par défaut : lan_5 masqué
+            self.assertTrue(win.only_online)
+            self.assertFalse(win._is_node_visible(win._node_map["lan_5"]))
+            self.assertTrue(win._is_node_visible(win._node_map["lan_2"]))
+            win.toggle_only_online()
+            self.assertFalse(win.only_online)
+            self.assertTrue(win._is_node_visible(win._node_map["lan_5"]))
+            surf_all = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
+            win._on_draw(win.canvas, cairo.Context(surf_all))
+            self.assertTrue(any(bytes(surf_all.get_data())), "NetMap3D rendered empty frame (all)")
+            win.toggle_only_online()
+            self.assertTrue(win.only_online)
+            self.assertFalse(win._is_node_visible(win._node_map["lan_5"]))
+
+            # Focus caméra 1-clic par zone
+            win.focus_zone("me")
+            self.assertEqual(win.focus_target, [-5.2, 0.25, -1.6])
+            self.assertEqual(win.distance_target, 8.2)
+            win.focus_zone("other")
+            self.assertEqual(win.focus_target, [5.4, 0.15, -0.6])
+            self.assertEqual(win.distance_target, 9.0)
+            win.focus_zone("external")
+            self.assertEqual(win.focus_target, [0.0, 2.9, 3.6])
+            self.assertEqual(win.distance_target, 9.4)
+            win.focus_zone("all")
+            self.assertEqual(win.distance_target, 14.6)
+
+            # Zoom tactile smooth scroll
+            ev_smooth = mock.Mock()
+            ev_smooth.direction = Gdk.ScrollDirection.SMOOTH
+            ev_smooth.get_scroll_deltas.return_value = (True, 0.0, -1.0)
+            dist_before = win.distance_target
+            win._on_canvas_scroll(win.canvas, ev_smooth)
+            self.assertLess(win.distance_target, dist_before)
+
+            # Rendu dans les 3 vues + spotlight / Bézier flow sur sélection app_1
+            for mode in ("topology", "external", "radar"):
+                win.set_view_mode(mode)
+                win.select_node("app_1" if mode == "topology" else "gateway")
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
+                win._on_draw(win.canvas, cairo.Context(surf))
+                self.assertTrue(any(bytes(surf.get_data())), f"NetMap3D rendered empty frame ({mode})")
+
+            win.set_view_mode("topology")
             win.select_node("gateway")
             self.assertTrue(win._inspector_box.get_visible())
             self.assertEqual(win._insp_fields["vendor"].get_text(), "Sagemcom / Box")
