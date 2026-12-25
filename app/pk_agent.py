@@ -733,6 +733,24 @@ class AgentWindow(BaseMinimalViewerWindow):
         self._notify_avatar("show")
         super().close_viewer()
 
+    def _focus_prompt_clean(self) -> bool:
+        """Concentre le focus sur le champ de saisie sans aucune sélection bleue sur les bulles."""
+        if hasattr(self, "chat_box"):
+            def _clear_labels(w: Gtk.Widget) -> None:
+                if isinstance(w, Gtk.Label) and w.get_selectable():
+                    w.set_can_focus(False)
+                    w.select_region(0, 0)
+                elif isinstance(w, Gtk.Container):
+                    for ch in w.get_children():
+                        _clear_labels(ch)
+
+            _clear_labels(self.chat_box)
+        if hasattr(self, "entry_prompt"):
+            self.set_focus(self.entry_prompt)
+            self.entry_prompt.grab_focus_without_selecting()
+            self.entry_prompt.set_position(-1)
+        return False
+
     def _on_hud_mapped(self, *_args: Any) -> bool:
         self._place_agent_window()
         GLib.timeout_add(35, self._place_agent_window)
@@ -740,7 +758,8 @@ class AgentWindow(BaseMinimalViewerWindow):
             self._start_voice = False
             GLib.idle_add(lambda: (self.toggle_voice_capture(force_start=True), False)[1])
         else:
-            GLib.idle_add(lambda: (self.entry_prompt.grab_focus(), False)[1])
+            self._focus_prompt_clean()
+            GLib.idle_add(self._focus_prompt_clean)
         return False
 
     def _apply_hud_css(self) -> None:
@@ -805,6 +824,10 @@ class AgentWindow(BaseMinimalViewerWindow):
             padding: 2px;
             min-width: 30px;
             min-height: 28px;
+        }}
+        label selection, entry selection {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.28);
+            color: {fg};
         }}
         """
         self._hud_css.load_from_data(css.encode("utf-8"))
@@ -877,13 +900,13 @@ class AgentWindow(BaseMinimalViewerWindow):
                         self.present()
                         self._place_agent_window()
                         GLib.timeout_add(35, self._place_agent_window)
-                        GLib.idle_add(lambda: (self.entry_prompt.grab_focus(), False)[1])
+                        GLib.idle_add(self._focus_prompt_clean)
                 elif cmd == "show":
                     self.show()
                     self.present()
                     self._place_agent_window()
                     GLib.timeout_add(35, self._place_agent_window)
-                    GLib.idle_add(lambda: (self.entry_prompt.grab_focus(), False)[1])
+                    GLib.idle_add(self._focus_prompt_clean)
                 elif cmd == "voice":
                     if hasattr(self, "view_stack"):
                         self.view_stack.set_visible_child_name("chat")
@@ -1153,6 +1176,7 @@ class AgentWindow(BaseMinimalViewerWindow):
         self.view_stack.add_named(self._build_connect_page(), "connect")
         self.view_stack.show_all()
         self.view_stack.set_visible_child_name("chat")
+        self.set_focus(self.entry_prompt)
 
     def _toggle_settings_view(self) -> None:
         cur = self.view_stack.get_visible_child_name()
@@ -1946,6 +1970,8 @@ class AgentWindow(BaseMinimalViewerWindow):
         lbl.set_line_wrap(True)
         lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         lbl.set_selectable(True)
+        lbl.set_can_focus(False)
+        lbl.select_region(0, 0)
         lbl.set_max_width_chars(42 if self._hud_mode else 74)
         card.pack_start(lbl, False, False, 0)
 
@@ -2228,6 +2254,8 @@ class AgentWindow(BaseMinimalViewerWindow):
         lbl_g_status.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         lbl_g_status.set_max_width_chars(40)
         lbl_g_status.set_selectable(True)
+        lbl_g_status.set_can_focus(False)
+        lbl_g_status.select_region(0, 0)
         lbl_g_status.get_style_context().add_class("pk-muted")
 
         row_g_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -2365,7 +2393,7 @@ class AgentWindow(BaseMinimalViewerWindow):
                         lbl_g_status.set_text(
                             "Page Google ouverte dans Zen Browser : connecte-toi puis colle le code ou l'URL ci-dessous."
                         )
-                        self.entry_agy_code.grab_focus()
+                        self.entry_agy_code.grab_focus_without_selecting()
                     else:
                         msg = "".join(captured).strip() or "Session prête ou échec d'extraction URL."
                         lbl_g_status.set_text(msg[:220])

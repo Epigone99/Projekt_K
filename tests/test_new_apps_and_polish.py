@@ -4006,6 +4006,42 @@ Install Reason  : Installed as a dependency for another package
             smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
             self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
 
+    def test_agent_window_no_auto_blue_text_selection_on_open(self) -> None:
+        from unittest import mock
+
+        from app.pk_agent import AgentWindow
+        from app.theme_engine import ThemeEngine
+
+        te = ThemeEngine(dry_run=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            win = AgentWindow(theme_engine=te, standalone=False)
+            self.addCleanup(win.destroy)
+            win._add_bubble("AGENT", "Bonjour, comment puis-je t'aider ?")
+            win._add_bubble("USER", "Ouvre les paramètres")
+            win.entry_prompt.set_text("texte test")
+            win.show_all()
+            win._focus_prompt_clean()
+            while Gtk.events_pending():
+                Gtk.main_iteration()
+
+            bubble_labels: list[Gtk.Label] = []
+
+            def _collect(w: Gtk.Widget) -> None:
+                if isinstance(w, Gtk.Label) and w.get_selectable():
+                    bubble_labels.append(w)
+                elif isinstance(w, Gtk.Container):
+                    for ch in w.get_children():
+                        _collect(ch)
+
+            _collect(win.chat_box)
+            self.assertGreaterEqual(len(bubble_labels), 2)
+            for lbl in bubble_labels:
+                self.assertTrue(lbl.get_selectable())
+                self.assertFalse(lbl.get_can_focus())
+                self.assertFalse(lbl.get_selection_bounds()[0], f"Label auto-selected: {lbl.get_text()!r}")
+            self.assertEqual(win.entry_prompt.get_selection_bounds(), ())
+            self.assertIs(win.get_focus(), win.entry_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
