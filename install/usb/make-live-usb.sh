@@ -139,8 +139,34 @@ EOF
     cat > "$usb_root/LANCER_PROJECT_K_SERVEUR.sh" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec bash "$DIR/LANCER_PROJECT_K.sh" --server "$@"
+find_usb_root() {
+    local cand dev
+    for cand in /run/archiso/bootmnt /mnt/project_k_usb; do
+        if [[ -f "$cand/LANCER_PROJECT_K.sh" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    mkdir -p /mnt/project_k_usb
+    for dev in /dev/disk/by-label/PROJECT_K $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2=="vfat" || $2=="exfat" || $2=="iso9660" {print $1}'); do
+        [[ -b "$dev" ]] || continue
+        umount /mnt/project_k_usb 2>/dev/null || true
+        if mount -o ro "$dev" /mnt/project_k_usb 2>/dev/null; then
+            if [[ -f /mnt/project_k_usb/LANCER_PROJECT_K.sh ]]; then
+                echo "/mnt/project_k_usb"
+                return 0
+            fi
+            umount /mnt/project_k_usb 2>/dev/null || true
+        fi
+    done
+    return 1
+}
+USB_ROOT="$(find_usb_root || true)"
+if [[ -z "$USB_ROOT" ]]; then
+    echo "Erreur : impossible de localiser la clé USB PROJECT_K." >&2
+    exit 1
+fi
+exec bash "$USB_ROOT/LANCER_PROJECT_K.sh" --server "$@"
 EOF
     if [[ -f "$REPO_ROOT/install/usb/README.md" ]]; then
         cp -f "$REPO_ROOT/install/usb/README.md" "$usb_root/LISEZMOI_PROJECT_K.md"
@@ -151,15 +177,40 @@ EOF
     cat > "$usb_root/INSTALLER_PROJECT_K_SUR_PC.sh" <<'EOF'
 #!/usr/bin/env bash
 set -uo pipefail
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "$DIR/Project_k/install/usb/install-replace-ubuntu.sh" ]]; then
-    exec bash "$DIR/Project_k/install/usb/install-replace-ubuntu.sh" "$@"
+find_installer() {
+    local dir cand dev
+    dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    for cand in \
+        "$dir/Project_k/install/usb/install-replace-ubuntu.sh" \
+        "/run/archiso/bootmnt/Project_k/install/usb/install-replace-ubuntu.sh" \
+        "/mnt/project_k_usb/Project_k/install/usb/install-replace-ubuntu.sh"; do
+        if [[ -f "$cand" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    mkdir -p /mnt/project_k_usb
+    for dev in \
+        /dev/disk/by-label/PROJECT_K \
+        $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2=="vfat" || $2=="exfat" || $2=="iso9660" {print $1}'); do
+        [[ -b "$dev" ]] || continue
+        umount /mnt/project_k_usb 2>/dev/null || true
+        if mount -o ro "$dev" /mnt/project_k_usb 2>/dev/null; then
+            if [[ -f /mnt/project_k_usb/Project_k/install/usb/install-replace-ubuntu.sh ]]; then
+                echo "/mnt/project_k_usb/Project_k/install/usb/install-replace-ubuntu.sh"
+                return 0
+            fi
+            umount /mnt/project_k_usb 2>/dev/null || true
+        fi
+    done
+    return 1
+}
+INST="$(find_installer || true)"
+if [[ -z "$INST" ]]; then
+    echo "Erreur : install-replace-ubuntu.sh introuvable sur la clé PROJECT_K." >&2
+    exit 1
 fi
-if [[ -f /run/archiso/bootmnt/Project_k/install/usb/install-replace-ubuntu.sh ]]; then
-    exec bash /run/archiso/bootmnt/Project_k/install/usb/install-replace-ubuntu.sh "$@"
-fi
-echo "Erreur : install-replace-ubuntu.sh introuvable sur la clé PROJECT_K." >&2
-exit 1
+exec bash "$INST" "$@"
 EOF
 
     cat > "$usb_root/INSTALLER_PROJECT_K_BOOT.sh" <<'EOF'
@@ -264,7 +315,35 @@ while ! check_net; do
 done
 echo "[réseau] Connexion Internet OK !"
 echo ""
-if ! bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh "$@"; then
+find_usb_installer() {
+    local cand dev
+    for cand in /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh /mnt/project_k_usb/INSTALLER_PROJECT_K_SUR_PC.sh; do
+        if [[ -f "$cand" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    mkdir -p /mnt/project_k_usb
+    for dev in /dev/disk/by-label/PROJECT_K $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2=="vfat" || $2=="exfat" || $2=="iso9660" {print $1}'); do
+        [[ -b "$dev" ]] || continue
+        umount /mnt/project_k_usb 2>/dev/null || true
+        if mount -o ro "$dev" /mnt/project_k_usb 2>/dev/null; then
+            if [[ -f /mnt/project_k_usb/INSTALLER_PROJECT_K_SUR_PC.sh ]]; then
+                echo "/mnt/project_k_usb/INSTALLER_PROJECT_K_SUR_PC.sh"
+                return 0
+            fi
+            umount /mnt/project_k_usb 2>/dev/null || true
+        fi
+    done
+    return 1
+}
+USB_INST="$(find_usb_installer || true)"
+if [[ -z "$USB_INST" ]]; then
+    echo "Erreur : impossible de localiser la clé USB PROJECT_K (INSTALLER_PROJECT_K_SUR_PC.sh)." >&2
+    read -r -p "Appuie sur Entrée pour ouvrir le shell TTY… " _ || true
+    exit 1
+fi
+if ! bash "$USB_INST" "$@"; then
     rc=$?
     echo ""
     echo "L'installateur s'est arrêté (code=${rc}). Journal : /tmp/pk-install.log"
@@ -273,7 +352,8 @@ if ! bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh "$@"; then
 fi
 EOF
 
-    # Mettre à jour le menu systemd-boot avec l'entrée d'installation 1-clic (fonctionne aussi en --sync-only)
+    # Mettre à jour le menu systemd-boot avec copytoram=n (garde /run/archiso/bootmnt monté !)
+    # Fonctionne aussi en --sync-only sans reformater la clé.
     if [[ -f "$usb_root/loader/entries/00-project-k.conf" ]]; then
         local arch_uuid
         arch_uuid="$(grep -oE 'archisosearchuuid=[^[:space:]]+' "$usb_root/loader/entries/00-project-k.conf" | head -n1 | cut -d= -f2 || true)"
@@ -284,13 +364,27 @@ default 00-project-k.conf
 console-mode auto
 beep off
 LEOF
+            cat > "$usb_root/loader/entries/00-project-k.conf" <<LEOF2
+title    Project_K - Live OS (RAM, AZERTY)
+sort-key 00
+linux    /arch/boot/x86_64/vmlinuz-linux
+initrd   /arch/boot/x86_64/initramfs-linux.img
+options  archisobasedir=arch archisosearchuuid=${arch_uuid} copytoram=n script=/run/archiso/bootmnt/LANCER_PROJECT_K.sh
+LEOF2
             cat > "$usb_root/loader/entries/00a-install-replace-ubuntu.conf" <<IEOF
 title    Project_K - INSTALLER SUR LE PC (Remplacer Ubuntu)
 sort-key 00a
 linux    /arch/boot/x86_64/vmlinuz-linux
 initrd   /arch/boot/x86_64/initramfs-linux.img
-options  archisobasedir=arch archisosearchuuid=${arch_uuid} script=/run/archiso/bootmnt/INSTALLER_PROJECT_K_BOOT.sh
+options  archisobasedir=arch archisosearchuuid=${arch_uuid} copytoram=n script=/run/archiso/bootmnt/INSTALLER_PROJECT_K_BOOT.sh
 IEOF
+            cat > "$usb_root/loader/entries/00b-project-k-server.conf" <<SEOF
+title    Project_K - Mode Serveur TTY (RAM, AZERTY)
+sort-key 00b
+linux    /arch/boot/x86_64/vmlinuz-linux
+initrd   /arch/boot/x86_64/initramfs-linux.img
+options  archisobasedir=arch archisosearchuuid=${arch_uuid} copytoram=n script=/run/archiso/bootmnt/LANCER_PROJECT_K_SERVEUR.sh
+SEOF
         fi
     fi
 }
@@ -478,14 +572,14 @@ title    Project_K - Live OS (RAM, AZERTY)
 sort-key 00
 linux    /arch/boot/x86_64/vmlinuz-linux
 initrd   /arch/boot/x86_64/initramfs-linux.img
-options  archisobasedir=arch archisosearchuuid=${ARCH_UUID} script=/run/archiso/bootmnt/LANCER_PROJECT_K.sh
+options  archisobasedir=arch archisosearchuuid=${ARCH_UUID} copytoram=n script=/run/archiso/bootmnt/LANCER_PROJECT_K.sh
 EOF
 cat > "$USB_MNT/loader/entries/00b-project-k-server.conf" <<EOF
 title    Project_K - Mode Serveur TTY (RAM, AZERTY)
 sort-key 00b
 linux    /arch/boot/x86_64/vmlinuz-linux
 initrd   /arch/boot/x86_64/initramfs-linux.img
-options  archisobasedir=arch archisosearchuuid=${ARCH_UUID} script=/run/archiso/bootmnt/LANCER_PROJECT_K_SERVEUR.sh
+options  archisobasedir=arch archisosearchuuid=${ARCH_UUID} copytoram=n script=/run/archiso/bootmnt/LANCER_PROJECT_K_SERVEUR.sh
 EOF
 
 log "[6/6] Copie de Project_k/, Wallpapers/ et des lanceurs…"

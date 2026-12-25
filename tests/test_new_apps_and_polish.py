@@ -3568,7 +3568,7 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertIn(tok, ipc_txt)
 
         musb_txt = make_usb_sh.read_text(encoding="utf-8")
-        for tok in ("00a-install-replace-ubuntu.conf", "INSTALLER_PROJECT_K_BOOT.sh", "/sys/class/net/wl*", "rfkill unblock wifi"):
+        for tok in ("00a-install-replace-ubuntu.conf", "INSTALLER_PROJECT_K_BOOT.sh", "/sys/class/net/wl*", "rfkill unblock wifi", "copytoram=n", "find_usb_installer"):
             self.assertIn(tok, musb_txt)
 
         # 4. Écran de verrouillage épuré (aucun texte de coin)
