@@ -21,3 +21,4 @@ instructions_primaires
 Bundles/
 overlay-os/gtk-3.0/
 overlay-os/theme-runtime.conf
+overlay-os/zsh/project_k-theme.zsh

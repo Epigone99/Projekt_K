@@ -1373,11 +1373,21 @@ class ThemeEngine:
         hex_panel = f"#{pr:02x}{pgr:02x}{pb:02x}"
 
         # 1. Kitty Theme Config (16-color ANSI palette + socket remote control)
+        login_shell = ""
+        try:
+            import pwd
+
+            pw_shell = pwd.getpwuid(os.getuid()).pw_shell
+            if pw_shell and Path(pw_shell).is_file():
+                login_shell = pw_shell
+        except Exception:
+            login_shell = ""
+        shell_line = f"shell                  {login_shell}\n" if login_shell else ""
         kitty_dir = self.export_root / "overlay-os" / "kitty"
         kitty_dir.mkdir(parents=True, exist_ok=True)
         kitty_conf = kitty_dir / "kitty.conf"
         kitty_content = f"""# Project_K — Généré automatiquement ({theme['name']})
-font_family            {font_family.lower()}
+{shell_line}font_family            {font_family.lower()}
 font_size              11.0
 dynamic_background_opacity yes
 background_opacity     {opacity:.2f}
@@ -1421,6 +1431,28 @@ color14 {c['mode_cloud']}
 color15 {c['fg']}
 """
         kitty_conf.write_text(kitty_content, encoding="utf-8")
+
+        # 1b. Palette dynamique Zsh / Oh My Zsh (hors dict de retour)
+        zsh_dir = self.export_root / "overlay-os" / "zsh"
+        zsh_dir.mkdir(parents=True, exist_ok=True)
+        zsh_vars_path = zsh_dir / "project_k-theme.zsh"
+        theme_id_safe = str(theme.get("id", "monochrome-wireframe")).replace('"', "")
+        theme_name_safe = str(theme.get("name", "Project_K")).replace('"', "")
+        zsh_vars_content = f"""# Project_K — Palette Zsh / Oh My Zsh synchronisée ({theme_name_safe})
+PK_THEME_ID="{theme_id_safe}"
+PK_THEME_NAME="{theme_name_safe}"
+PK_ZSH_BG="{hex_bg}"
+PK_ZSH_PANEL="{hex_panel}"
+PK_ZSH_FG="{c['fg']}"
+PK_ZSH_MUTED="{c['fg_muted']}"
+PK_ZSH_ACCENT="{c['accent']}"
+PK_ZSH_ACCENT_SEC="{c['accent_secondary']}"
+PK_ZSH_OK="{c['mode_local']}"
+PK_ZSH_SYNC="{c['mode_synced']}"
+PK_ZSH_CLOUD="{c['mode_cloud']}"
+PK_ZSH_DANGER="{c['danger']}"
+"""
+        zsh_vars_path.write_text(zsh_vars_content, encoding="utf-8")
 
         # 2. Wofi CSS Config (compact, arrondi moderne, transparence synchronisée au slider OS)
         wofi_dir = self.export_root / "overlay-os" / "wofi"
@@ -1549,6 +1581,8 @@ decoration {{
         if not self.dry_run and not os.environ.get("PROJECT_K_EXPORT_ROOT"):
             home_cfg = Path.home() / ".config"
             mirrors = (
+                (kitty_conf, kitty_content, home_cfg / "project_k" / "overlay-os" / "kitty" / "kitty.conf"),
+                (kitty_conf, kitty_content, home_cfg / "kitty" / "kitty.conf"),
                 (hypr_colors, hypr_content, home_cfg / "project_k" / "overlay-os" / "hyprland-colors.conf"),
                 (hypr_colors, hypr_content, home_cfg / "hypr" / "hyprland-colors.conf"),
                 (wofi_css, wofi_content, home_cfg / "project_k" / "overlay-os" / "wofi" / "style.css"),
@@ -1563,6 +1597,21 @@ decoration {{
                     dst_p.write_text(content_str, encoding="utf-8")
                 except OSError:
                     pass
+            try:
+                pk_overlay_dst = home_cfg / "project_k" / "overlay-os"
+                zsh_live_dst = pk_overlay_dst / "zsh" / "project_k-theme.zsh"
+                if pk_overlay_dst.is_dir() and zsh_live_dst.resolve() != zsh_vars_path.resolve():
+                    zsh_live_dst.parent.mkdir(parents=True, exist_ok=True)
+                    zsh_live_dst.write_text(zsh_vars_content, encoding="utf-8")
+            except OSError:
+                pass
+            try:
+                omz_theme_src = PROJECT_ROOT / "overlay-os" / "zsh" / "project_k.zsh-theme"
+                omz_theme_dst = Path.home() / ".oh-my-zsh" / "custom" / "themes" / "project_k.zsh-theme"
+                if omz_theme_src.is_file() and omz_theme_dst.parent.is_dir():
+                    omz_theme_dst.write_text(omz_theme_src.read_text(encoding="utf-8"), encoding="utf-8")
+            except OSError:
+                pass
 
         # 3b. GTK3 global CSS pour dialogues natifs / filechooser (sans altérer les clés retournées)
         gtk_dir = self.export_root / "overlay-os" / "gtk-3.0"

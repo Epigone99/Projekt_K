@@ -4210,6 +4210,39 @@ Install Reason  : Installed as a dependency for another package
             Gtk.StyleContext.remove_provider_for_screen(scr, prov_app)
             Gtk.StyleContext.remove_provider_for_screen(scr, prov_user)
 
+    def test_zsh_theme_export_and_oh_my_zsh_theme_sync(self) -> None:
+        import shutil
+        import subprocess
+
+        exp_root = self.troot / "exp_zsh"
+        te = ThemeEngine(
+            config_path=self.troot / "zsh_cfg.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        expected_keys = {"kitty", "wofi", "hyprland", "hyprlock", "hud", "zen", "startpage"}
+
+        te.set_active_theme("monochrome-wireframe")
+        exported_mono = te.export_system_configs()
+        self.assertEqual(set(exported_mono.keys()), expected_keys)
+        zsh_vars = exp_root / "overlay-os" / "zsh" / "project_k-theme.zsh"
+        self.assertTrue(zsh_vars.is_file())
+        self.assertIn('PK_THEME_ID="monochrome-wireframe"', zsh_vars.read_text(encoding="utf-8"))
+
+        te.set_active_theme("neon-hud")
+        exported_neon = te.export_system_configs()
+        self.assertEqual(set(exported_neon.keys()), expected_keys)
+        neon_txt = zsh_vars.read_text(encoding="utf-8")
+        self.assertIn('PK_THEME_ID="neon-hud"', neon_txt)
+        self.assertIn('PK_ZSH_ACCENT="#ff007f"', neon_txt)
+        self.assertIn('PK_ZSH_ACCENT_SEC="#00f0ff"', neon_txt)
+
+        theme_file = REPO_ROOT / "overlay-os" / "zsh" / "project_k.zsh-theme"
+        self.assertTrue(theme_file.is_file())
+        if shutil.which("zsh"):
+            subprocess.run(["zsh", "-n", str(theme_file)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
