@@ -316,16 +316,28 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 font-weight: bold;
                 color: #ffffff;
             }
+            list, list row, list row:hover, list row:selected,
+            flowbox, flowboxchild, flowboxchild:hover, flowboxchild:selected {
+                background-image: none;
+                background-color: transparent;
+                border: none;
+                box-shadow: none;
+                padding: 0px;
+            }
+            dialog.pk-root, dialog.pk-root > box {
+                background-image: none;
+                background-color: #0b0c10;
+                color: #f4f4f5;
+            }
             .pk-app-row {
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                background-color: rgba(255, 255, 255, 0.025);
+                border: 1px solid rgba(255, 255, 255, 0.10);
+                background-color: rgba(16, 17, 22, 0.72);
                 border-radius: 8px;
                 padding: 7px 10px;
-                margin-bottom: 5px;
             }
             .pk-app-row:hover {
-                border-color: rgba(255, 255, 255, 0.18);
-                background-color: rgba(255, 255, 255, 0.045);
+                border-color: rgba(255, 255, 255, 0.22);
+                background-color: rgba(24, 26, 34, 0.84);
             }
             .pk-src-badge {
                 border-radius: 4px;
@@ -1638,6 +1650,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self.entry_apps_search = Gtk.Entry()
         self.entry_apps_search.set_placeholder_text("Filtrer par nom, paquet ou source...")
         self.entry_apps_search.set_width_chars(24)
+        self.entry_apps_search.get_style_context().add_class("pk-minimal-entry")
         self.entry_apps_search.connect(
             "changed",
             lambda *_: self._debounce("apps_search", 120, self._on_apps_search_changed),
@@ -1680,8 +1693,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self.lbl_apps_breakdown.get_style_context().add_class("pk-muted")
         c_apps.pack_start(self.lbl_apps_breakdown, False, False, 0)
 
-        self.apps_list_box = Gtk.ListBox()
-        self.apps_list_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.apps_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         c_apps.pack_start(self.apps_list_box, True, True, 0)
 
         self.btn_apps_more = Gtk.Button(label="Afficher plus...")
@@ -1787,12 +1799,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
             empty.get_style_context().add_class("pk-muted")
             empty.set_margin_top(12)
             empty.set_margin_bottom(12)
-            row = Gtk.ListBoxRow()
-            row.add(empty)
-            self.apps_list_box.add(row)
+            self.apps_list_box.pack_start(empty, False, False, 0)
         else:
             for entry in shown:
-                self.apps_list_box.add(self._make_app_row(entry))
+                self.apps_list_box.pack_start(self._make_app_row(entry), False, False, 0)
 
         self.apps_list_box.show_all()
         rem = len(filtered) - len(shown)
@@ -1802,9 +1812,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         else:
             self.btn_apps_more.hide()
 
-    def _make_app_row(self, entry: Dict[str, Any]) -> Gtk.ListBoxRow:
-        row = Gtk.ListBoxRow()
-        row.set_activatable(False)
+    def _make_app_row(self, entry: Dict[str, Any]) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.get_style_context().add_class("pk-app-row")
 
@@ -1861,8 +1869,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
             right.pack_start(btn_rm, False, False, 0)
 
         box.pack_end(right, False, False, 0)
-        row.add(box)
-        return row
+        return box
 
     def _confirm_uninstall_app(self, entry: Dict[str, Any], trigger_btn: Optional[Gtk.Button] = None) -> None:
         src = str(entry.get("source", ""))
@@ -1989,6 +1996,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self.entry_dev_search = Gtk.Entry()
         self.entry_dev_search.set_placeholder_text("Filtrer par nom, clé USB, port ou type...")
         self.entry_dev_search.set_width_chars(24)
+        self.entry_dev_search.get_style_context().add_class("pk-minimal-entry")
         self.entry_dev_search.connect(
             "changed",
             lambda *_: self._debounce("dev_search", 120, self._render_devices_list),
@@ -2026,8 +2034,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self.lbl_dev_breakdown.get_style_context().add_class("pk-muted")
         c_dev.pack_start(self.lbl_dev_breakdown, False, False, 0)
 
-        self.devices_list_box = Gtk.ListBox()
-        self.devices_list_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.devices_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         c_dev.pack_start(self.devices_list_box, True, True, 0)
 
         page.pack_start(c_dev, True, True, 0)
@@ -2134,18 +2141,14 @@ class SettingsWindow(BaseMinimalViewerWindow):
             empty.get_style_context().add_class("pk-muted")
             empty.set_margin_top(12)
             empty.set_margin_bottom(12)
-            row = Gtk.ListBoxRow()
-            row.add(empty)
-            self.devices_list_box.add(row)
+            self.devices_list_box.pack_start(empty, False, False, 0)
         else:
             for entry in filtered:
-                self.devices_list_box.add(self._make_device_row(entry))
+                self.devices_list_box.pack_start(self._make_device_row(entry), False, False, 0)
 
         self.devices_list_box.show_all()
 
-    def _make_device_row(self, entry: Dict[str, Any]) -> Gtk.ListBoxRow:
-        row = Gtk.ListBoxRow()
-        row.set_activatable(False)
+    def _make_device_row(self, entry: Dict[str, Any]) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         card.get_style_context().add_class("pk-app-row")
 
@@ -2201,8 +2204,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 act_box.add(b)
             card.pack_start(act_box, False, False, 0)
 
-        row.add(card)
-        return row
+        return card
 
     def _on_device_action_clicked(self, entry: Dict[str, Any], action: str, btn: Optional[Gtk.Button] = None) -> None:
         nav_map = {
