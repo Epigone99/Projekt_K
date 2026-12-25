@@ -3392,6 +3392,17 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(make_usb_sh)], capture_output=True, text=True).returncode, 0)
         self.assertEqual(subprocess.run(["bash", str(make_usb_sh), "--self-test"], capture_output=True, text=True).returncode, 0)
 
+        # 10. Optimisation fluidité Paramètres (ouverture instantanée, cache vignettes, debounce)
+        set_txt = (REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py").read_text(encoding="utf-8")
+        self.assertIn("StackTransitionType.NONE", set_txt)
+        self.assertNotIn("StackTransitionType.CROSSFADE", set_txt)
+        for token in ("_sync_gallery_active_state", "_debounce", "wall_thumbs", "_load_thumbs_async"):
+            self.assertIn(token, set_txt)
+        top_100 = "\n".join(set_txt.splitlines()[:100])
+        self.assertNotIn("ProjectKFilePickerDialog", top_100)
+        viewer_txt = (REPO_ROOT / "app" / "pk_viewer.py").read_text(encoding="utf-8")
+        self.assertIn("_css_provider_added", viewer_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

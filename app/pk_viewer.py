@@ -841,10 +841,11 @@ class BaseMinimalViewerWindow(Gtk.Window):
         css = self.theme_engine.build_gtk_css().encode("utf-8")
         self.css_provider.load_from_data(css)
         screen = Gdk.Screen.get_default()
-        if screen is not None:
+        if screen is not None and not getattr(self, "_css_provider_added", False):
             Gtk.StyleContext.add_provider_for_screen(
                 screen, self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
             )
+            self._css_provider_added = True
 
     def _on_draw(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
         cr.save()

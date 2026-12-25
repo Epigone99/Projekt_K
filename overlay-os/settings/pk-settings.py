@@ -6,11 +6,14 @@ Interface 2 volets (catégories à gauche, cartes 1px Wireframe à droite) :
   2. Bluetooth           6. Souris & Pavé tactile
   3. Écrans & Partage    7. Clavier & Raccourcis
   4. Son (Sortie/Entrée) 8. Apparence & Système
+Optimisé pour ouverture instantanée (0 subprocess synchrone, cache vignettes RAM/disque,
+chargement asynchrone par lots, sliders debouncés et mise à jour in-place de la galerie).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -18,7 +21,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cairo
 import gi
@@ -84,7 +88,6 @@ from app.pk_sysutils import (  # noqa: E402
     toggle_mute,
     toggle_wifi,
 )
-from app.pk_vault import ProjectKFilePickerDialog  # noqa: E402
 from app.pk_viewer import BaseMinimalViewerWindow  # noqa: E402
 from app.pk_widgets import CyberSwitch, SegmentedSlider  # noqa: E402
 from app.theme_engine import ACCENT_PRESETS, ThemeEngine, _hex_to_rgb  # noqa: E402
@@ -100,6 +103,9 @@ VALID_PAGES = (
     "appearance",
     "system",
 )
+
+THUMB_CACHE_DIR = Path.home() / ".cache" / "project_k" / "wall_thumbs"
+_THUMB_CACHE_MAX = 96
 
 
 def _load_wall_mod() -> Any:
@@ -153,8 +159,73 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self._open_wall_folder: str = ""
         self._dnd_targets = [Gtk.TargetEntry.new("text/plain", Gtk.TargetFlags.SAME_APP, 0)]
 
+        # Caches, contrôle asynchrone et anti-rebond (debounce)
+        self._thumb_cache: Dict[Tuple[str, int, int, int], Any] = {}
+        self._accent_cache: Dict[Tuple[str, int], str] = {}
+        self._thumb_gen: int = 0
+        self._drawer_thumb_gen: int = 0
+        self._destroyed: bool = False
+        self._apply_lock = threading.Lock()
+        self._debounce_ids: Dict[str, int] = {}
+        self._last_refresh_ts: Dict[str, float] = {}
+        self._wall_tile_widgets: Dict[str, Tuple[Gtk.Button, Gtk.Overlay, Gtk.Label]] = {}
+        self._folder_tile_widgets: Dict[str, Tuple[Gtk.Button, Gtk.Label]] = {}
+        self.connect("destroy", self._on_destroy_cleanup)
+
         self._inject_settings_css()
         self._build_ui()
+
+    def _on_destroy_cleanup(self, *_args: Any) -> None:
+        self._destroyed = True
+        self._thumb_gen += 1
+        self._drawer_thumb_gen += 1
+        for tid in list(self._debounce_ids.values()):
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+        self._debounce_ids.clear()
+
+    def _debounce(self, key: str, delay_ms: int, fn: Callable[[], None]) -> None:
+        if self._destroyed:
+            return
+        prev = self._debounce_ids.pop(key, 0)
+        if prev:
+            try:
+                GLib.source_remove(prev)
+            except Exception:
+                pass
+        if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+            fn()
+            return
+
+        def _fire() -> bool:
+            self._debounce_ids.pop(key, None)
+            if not self._destroyed:
+                fn()
+            return False
+
+        self._debounce_ids[key] = GLib.timeout_add(delay_ms, _fire)
+
+    def _run_bg(self, fn: Callable[[], Any], on_ui: Optional[Callable[[Any], None]] = None) -> None:
+        if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+            res = fn()
+            if on_ui is not None and not self._destroyed:
+                on_ui(res)
+            return
+
+        def _worker() -> None:
+            with self._apply_lock:
+                res = fn()
+            if on_ui is not None and not self._destroyed:
+                def _apply() -> bool:
+                    if not self._destroyed:
+                        on_ui(res)
+                    return False
+
+                GLib.idle_add(_apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _inject_settings_css(self) -> None:
         prov = Gtk.CssProvider()
@@ -250,8 +321,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         self.stack = Gtk.Stack()
         self.stack.set_vhomogeneous(False)
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.stack.set_transition_duration(120)
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(self.stack)
@@ -283,6 +353,13 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         self._select_page(self._initial_page)
 
+    def _should_refresh(self, pid: str, force: bool = False, min_interval_s: float = 2.5) -> bool:
+        now = time.monotonic()
+        if not force and (now - self._last_refresh_ts.get(pid, -999.0)) < min_interval_s:
+            return False
+        self._last_refresh_ts[pid] = now
+        return True
+
     def _select_page(self, pid: str) -> None:
         self.stack.set_visible_child_name(pid)
         for k, b in self._nav_btns.items():
@@ -293,13 +370,17 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 ctx.remove_class("pk-nav-active")
         if os.environ.get("PROJECT_K_DRY_RUN") != "1":
             if pid == "network":
-                self._refresh_wifi_async()
+                self._refresh_wifi_async(force=False)
             elif pid == "bluetooth":
-                self._refresh_bt_async()
+                self._refresh_bt_async(force=False)
             elif pid == "displays":
-                self._refresh_displays_ui()
+                self._refresh_displays_async(force=False)
             elif pid == "sound":
-                self._refresh_sound_async()
+                self._refresh_sound_async(force=False)
+            elif pid == "power":
+                self._refresh_power_async(force=False)
+            elif pid == "system":
+                self._refresh_system_async(force=False)
 
     def _make_card(self, title: str) -> Gtk.Box:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -319,17 +400,26 @@ class SettingsWindow(BaseMinimalViewerWindow):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_wf_toggle = Gtk.Button(label="Wi-Fi : ...")
         self.btn_wf_toggle.get_style_context().add_class("pk-tag")
-        self.btn_wf_toggle.connect("clicked", lambda *_: (toggle_wifi(), self._refresh_wifi_async()))
+        self.btn_wf_toggle.connect(
+            "clicked",
+            lambda *_: self._run_bg(toggle_wifi, lambda _r: self._refresh_wifi_async(force=True)),
+        )
         row.pack_start(self.btn_wf_toggle, False, False, 0)
 
         self.btn_hot_toggle = Gtk.Button(label="Partage Wi-Fi (Hotspot)")
         self.btn_hot_toggle.get_style_context().add_class("pk-tag")
-        self.btn_hot_toggle.connect("clicked", lambda *_: (self.lbl_status.set_text(toggle_hotspot()[1]), self._refresh_wifi_async()))
+        self.btn_hot_toggle.connect(
+            "clicked",
+            lambda *_: self._run_bg(
+                lambda: toggle_hotspot()[1],
+                lambda msg: (self.lbl_status.set_text(msg), self._refresh_wifi_async(force=True)),
+            ),
+        )
         row.pack_start(self.btn_hot_toggle, False, False, 0)
 
         b_scan = Gtk.Button(label="↻ Scanner")
         b_scan.get_style_context().add_class("pk-tag-active")
-        b_scan.connect("clicked", lambda *_: self._refresh_wifi_async())
+        b_scan.connect("clicked", lambda *_: self._refresh_wifi_async(force=True))
         row.pack_end(b_scan, False, False, 0)
         c_ctrl.pack_start(row, False, False, 0)
         page.pack_start(c_ctrl, False, False, 0)
@@ -340,7 +430,9 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page.pack_start(c_list, False, False, 0)
         return page
 
-    def _refresh_wifi_async(self) -> None:
+    def _refresh_wifi_async(self, force: bool = True) -> None:
+        if not self._should_refresh("network", force=force):
+            return
         self.lbl_status.set_text("scan Wi-Fi...")
 
         def _w() -> None:
@@ -348,6 +440,8 @@ class SettingsWindow(BaseMinimalViewerWindow):
             nets = list_wifi_networks()
 
             def _apply() -> bool:
+                if self._destroyed:
+                    return False
                 self.btn_wf_toggle.set_label(f"Wi-Fi : {'ON' if st['enabled'] else 'OFF'} ({st['label']})")
                 for ch in self.wf_list_box.get_children():
                     self.wf_list_box.remove(ch)
@@ -395,10 +489,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
             if resp != Gtk.ResponseType.OK:
                 return
         self.lbl_status.set_text(f"connexion à {ssid}...")
-        threading.Thread(
-            target=lambda: GLib.idle_add(lambda m=connect_wifi(ssid, pw)[1]: (self.lbl_status.set_text(m), self._refresh_wifi_async(), False)[2]),
-            daemon=True,
-        ).start()
+        self._run_bg(
+            lambda: connect_wifi(ssid, pw)[1],
+            lambda m: (self.lbl_status.set_text(m), self._refresh_wifi_async(force=True)),
+        )
 
     # ── 2. BLUETOOTH ────────────────────────────────────────────────────
     def _build_bluetooth_page(self) -> Gtk.Widget:
@@ -409,7 +503,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.btn_bt_toggle = Gtk.Button(label="Bluetooth : ...")
         self.btn_bt_toggle.get_style_context().add_class("pk-tag")
-        self.btn_bt_toggle.connect("clicked", lambda *_: (toggle_bluetooth(), self._refresh_bt_async()))
+        self.btn_bt_toggle.connect(
+            "clicked",
+            lambda *_: self._run_bg(toggle_bluetooth, lambda _r: self._refresh_bt_async(force=True)),
+        )
         row.pack_start(self.btn_bt_toggle, False, False, 0)
 
         b_scan = Gtk.Button(label="↻ Découvrir appareils (4s)")
@@ -428,16 +525,21 @@ class SettingsWindow(BaseMinimalViewerWindow):
     def _scan_bt_async(self) -> None:
         self.lbl_status.set_text("scan Bluetooth (4s)...")
         threading.Thread(
-            target=lambda: (scan_bluetooth(3), GLib.idle_add(lambda: (self._refresh_bt_async(), False)[1])),
+            target=lambda: (scan_bluetooth(3), GLib.idle_add(lambda: (self._refresh_bt_async(force=True), False)[1])),
             daemon=True,
         ).start()
 
-    def _refresh_bt_async(self) -> None:
+    def _refresh_bt_async(self, force: bool = True) -> None:
+        if not self._should_refresh("bluetooth", force=force):
+            return
+
         def _w() -> None:
             st = get_bluetooth_state()
             devs = list_bluetooth_devices()
 
             def _apply() -> bool:
+                if self._destroyed:
+                    return False
                 self.btn_bt_toggle.set_label(f"Bluetooth : {st['label']}")
                 for ch in self.bt_list_box.get_children():
                     self.bt_list_box.remove(ch)
@@ -463,10 +565,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
     def _toggle_bt_dev(self, mac: str, connected: bool) -> None:
         self.lbl_status.set_text("Bluetooth...")
-        threading.Thread(
-            target=lambda: GLib.idle_add(lambda m=toggle_bluetooth_device(mac, connected)[1]: (self.lbl_status.set_text(m), self._refresh_bt_async(), False)[2]),
-            daemon=True,
-        ).start()
+        self._run_bg(
+            lambda: toggle_bluetooth_device(mac, connected)[1],
+            lambda m: (self.lbl_status.set_text(m), self._refresh_bt_async(force=True)),
+        )
 
     # ── 3. ÉCRANS MULTI-MONITEURS, CLONAGE & PARTAGE D'ÉCRAN ────────────
     def _build_displays_page(self) -> Gtk.Widget:
@@ -490,11 +592,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
         sel_row.pack_start(self.combo_sec, True, True, 0)
         b_det = Gtk.Button(label="↻ Détecter")
         b_det.get_style_context().add_class("pk-tag")
-        b_det.connect("clicked", lambda *_: self._refresh_displays_ui())
+        b_det.connect("clicked", lambda *_: self._refresh_displays_async(force=True))
         sel_row.pack_end(b_det, False, False, 0)
         c_layout.pack_start(sel_row, False, False, 0)
 
-        # Modes d'agencement Ubuntu
         self._disp_mode = str(cfg.get("layout_mode", "extend-right"))
         self._disp_mode_btns: Dict[str, Gtk.Button] = {}
         modes_grid = Gtk.Grid()
@@ -518,7 +619,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
             modes_grid.attach(bm, idx % 3, idx // 3, 1, 1)
         c_layout.pack_start(modes_grid, False, False, 0)
 
-        # Résolution, Échelle (HiDPI) & Rotation
         opt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         opt_row.pack_start(Gtk.Label(label="Résol :"), False, False, 0)
         self.combo_res = Gtk.ComboBoxText()
@@ -556,16 +656,20 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_layout.pack_start(apply_row, False, False, 0)
         page.pack_start(c_layout, False, False, 0)
 
-        # Luminosité, Filtre nuit & Portail Partage d'écran
         c_extra = self._make_card("LUMINOSITÉ, FILTRE NUIT & PARTAGE D'ÉCRAN")
         bri_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bri = get_brightness()
-        self.lbl_bri = Gtk.Label(label=f"Luminosité : {bri['percent']}%" if bri["available"] else "Luminosité : Contrôle direct")
+        self.lbl_bri = Gtk.Label(label="Luminosité : ...", xalign=0)
         bri_row.pack_start(self.lbl_bri, False, False, 0)
         for lbl, delta in (("− 10%", -10), ("+ 10%", 10)):
             b = Gtk.Button(label=lbl)
             b.get_style_context().add_class("pk-tag")
-            b.connect("clicked", lambda *_, d=delta: (set_brightness(d), self._update_bri_lbl()))
+            b.connect(
+                "clicked",
+                lambda *_, d=delta: self._run_bg(
+                    lambda: (set_brightness(d), get_brightness())[1],
+                    self._apply_bri_info,
+                ),
+            )
             bri_row.pack_start(b, False, False, 0)
         c_extra.pack_start(bri_row, False, False, 0)
 
@@ -583,35 +687,58 @@ class SettingsWindow(BaseMinimalViewerWindow):
         share_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         b_portal = Gtk.Button(label="↻ Réinitialiser le partage d'écran (Discord / Zen / OBS)")
         b_portal.get_style_context().add_class("pk-tag")
-        b_portal.connect("clicked", lambda *_: self.lbl_status.set_text(restart_screenshare_portal()[1]))
+        b_portal.connect(
+            "clicked",
+            lambda *_: self._run_bg(
+                lambda: restart_screenshare_portal()[1],
+                lambda msg: self.lbl_status.set_text(msg),
+            ),
+        )
         share_row.pack_start(b_portal, False, False, 0)
         c_extra.pack_start(share_row, False, False, 0)
         page.pack_start(c_extra, False, False, 0)
-
-        if os.environ.get("PROJECT_K_DRY_RUN") != "1":
-            self._refresh_displays_ui()
         return page
 
+    def _apply_bri_info(self, bri: Dict[str, Any]) -> None:
+        self.lbl_bri.set_text(f"Luminosité : {bri['percent']}%" if bri.get("available") else "Luminosité : Contrôle direct")
+
     def _update_bri_lbl(self) -> None:
-        bri = get_brightness()
-        self.lbl_bri.set_text(f"Luminosité : {bri['percent']}%" if bri["available"] else "Luminosité ajustée")
+        self._run_bg(get_brightness, self._apply_bri_info)
 
     def _refresh_displays_ui(self) -> None:
-        mons = list_monitors()
-        self._mon_list = mons
-        desc = "   |   ".join(f"{m['name']} ({m['width']}x{m['height']}@{m['refresh']}Hz)" for m in mons)
-        self.lbl_mons.set_text(f"Écrans détectés : {desc}")
-        self.combo_prim.remove_all()
-        self.combo_sec.remove_all()
-        self.combo_sec.append("", "(Aucun)")
-        for m in mons:
-            nm = m["name"]
-            self.combo_prim.append(nm, f"{nm} ({m['width']}x{m['height']})")
-            self.combo_sec.append(nm, f"{nm} ({m['width']}x{m['height']})")
-        self.combo_prim.set_active(0)
-        self.combo_sec.set_active(2 if len(mons) > 1 else 0)
-        if len(mons) > 1:
-            self.combo_sec.set_active_id(mons[1]["name"])
+        self._refresh_displays_async(force=True)
+
+    def _refresh_displays_async(self, force: bool = True) -> None:
+        if not self._should_refresh("displays", force=force):
+            return
+
+        def _w() -> None:
+            mons = list_monitors()
+            bri = get_brightness()
+
+            def _apply() -> bool:
+                if self._destroyed:
+                    return False
+                self._mon_list = mons
+                desc = "   |   ".join(f"{m['name']} ({m['width']}x{m['height']}@{m['refresh']}Hz)" for m in mons)
+                self.lbl_mons.set_text(f"Écrans détectés : {desc}")
+                self.combo_prim.remove_all()
+                self.combo_sec.remove_all()
+                self.combo_sec.append("", "(Aucun)")
+                for m in mons:
+                    nm = m["name"]
+                    self.combo_prim.append(nm, f"{nm} ({m['width']}x{m['height']})")
+                    self.combo_sec.append(nm, f"{nm} ({m['width']}x{m['height']})")
+                self.combo_prim.set_active(0)
+                self.combo_sec.set_active(2 if len(mons) > 1 else 0)
+                if len(mons) > 1:
+                    self.combo_sec.set_active_id(mons[1]["name"])
+                self._apply_bri_info(bri)
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_w, daemon=True).start()
 
     def _select_display_mode(self, mid: str) -> None:
         self._disp_mode = mid
@@ -627,10 +754,16 @@ class SettingsWindow(BaseMinimalViewerWindow):
         res = self.combo_res.get_active_id() or "preferred"
         scale = float(self.combo_scale.get_active_id() or "1.0")
         rot = int(self.combo_rot.get_active_id() or "0")
-        ok, msg = apply_display_config(self._disp_mode, prim, sec, res, scale, rot)
-        self.lbl_status.set_text(msg)
-        if ok and os.environ.get("PROJECT_K_DRY_RUN") != "1":
-            GLib.timeout_add(400, lambda: (self._refresh_displays_ui(), False)[1])
+        mode = self._disp_mode
+        self.lbl_status.set_text("application multi-écrans...")
+
+        def _after(pair: Tuple[bool, str]) -> None:
+            ok, msg = pair
+            self.lbl_status.set_text(msg)
+            if ok and os.environ.get("PROJECT_K_DRY_RUN") != "1":
+                GLib.timeout_add(400, lambda: (self._refresh_displays_async(force=True), False)[1])
+
+        self._run_bg(lambda: apply_display_config(mode, prim, sec, res, scale, rot), _after)
 
     # ── 4. SON (COMPLET COMME UBUNTU : SORTIE, BALANCE, OVERAMP, ENTRÉE)
     def _build_sound_page(self) -> Gtk.Widget:
@@ -638,10 +771,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page.set_border_width(14)
 
         aud_cfg = get_audio_settings()
-        vol_info = get_volume()
-        mic_info = get_mic_volume()
 
-        # Carte Sortie Audio
         c_out = self._make_card("SORTIE AUDIO")
         out_dev_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         out_dev_row.pack_start(Gtk.Label(label="Périphérique :"), False, False, 0)
@@ -650,7 +780,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
         out_dev_row.pack_start(self.combo_sink, True, True, 0)
         b_test = Gtk.Button(label="• Test...")
         b_test.get_style_context().add_class("pk-tag")
-        b_test.connect("clicked", lambda *_: self.lbl_status.set_text(test_audio_output()[1]))
+        b_test.connect(
+            "clicked",
+            lambda *_: self._run_bg(lambda: test_audio_output()[1], lambda msg: self.lbl_status.set_text(msg)),
+        )
         out_dev_row.pack_end(b_test, False, False, 0)
         c_out.pack_start(out_dev_row, False, False, 0)
 
@@ -659,22 +792,25 @@ class SettingsWindow(BaseMinimalViewerWindow):
         max_lim = 150 if aud_cfg["overamplification"] else 100
         _tc = self.theme_engine.get_active_theme()["colors"]
         _ac, _sc = _tc.get("accent", "#38bdf8"), _tc.get("accent_secondary", "#ff4b2b")
-        self.scale_vol = SegmentedSlider(0, max_lim, 2, min(max_lim, vol_info["percent"]), segments=20, accent_hex=_ac, secondary_hex=_sc, warn_above=100)
+        self.scale_vol = SegmentedSlider(0, max_lim, 2, min(max_lim, 70), segments=20, accent_hex=_ac, secondary_hex=_sc, warn_above=100)
         self.scale_vol.connect_changed(self._on_vol_scale)
         vol_row.pack_start(self.scale_vol, True, True, 0)
-        self.lbl_out_vol = Gtk.Label(label=vol_info["label"], xalign=1)
+        self.lbl_out_vol = Gtk.Label(label="...", xalign=1)
         self.lbl_out_vol.set_width_chars(6)
         vol_row.pack_start(self.lbl_out_vol, False, False, 0)
         b_mute = Gtk.Button(label="Muet")
         b_mute.get_style_context().add_class("pk-tag")
-        b_mute.connect("clicked", lambda *_: (toggle_mute(), self._refresh_sound_async()))
+        b_mute.connect(
+            "clicked",
+            lambda *_: self._run_bg(toggle_mute, lambda _r: self._refresh_sound_async(force=True)),
+        )
         vol_row.pack_end(b_mute, False, False, 0)
         c_out.pack_start(vol_row, False, False, 0)
 
         bal_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         bal_row.pack_start(Gtk.Label(label="Balance (G / D) :"), False, False, 0)
         self.scale_bal = SegmentedSlider(-1.0, 1.0, 0.1, aud_cfg["balance"], segments=15, accent_hex=_ac, secondary_hex=_sc)
-        self.scale_bal.connect_changed(lambda s: (set_audio_balance(s.get_value()), self.lbl_status.set_text(f"balance : {s.get_value():+.1f}")))
+        self.scale_bal.connect_changed(self._on_bal_scale)
         bal_row.pack_start(self.scale_bal, True, True, 0)
         b_bal_rst = Gtk.Button(label="Centrer")
         b_bal_rst.get_style_context().add_class("pk-ghost")
@@ -693,7 +829,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_out.pack_start(amp_row, False, False, 0)
         page.pack_start(c_out, False, False, 0)
 
-        # Carte Entrée Microphone
         c_in = self._make_card("ENTRÉE MICROPHONE")
         in_dev_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         in_dev_row.pack_start(Gtk.Label(label="Périphérique :"), False, False, 0)
@@ -704,25 +839,27 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         mic_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         mic_row.pack_start(Gtk.Label(label="Volume d'entrée :"), False, False, 0)
-        self.scale_mic = SegmentedSlider(0, 150, 2, mic_info["percent"], segments=20, accent_hex=_ac, secondary_hex=_sc, warn_above=100)
+        self.scale_mic = SegmentedSlider(0, 150, 2, 50, segments=20, accent_hex=_ac, secondary_hex=_sc, warn_above=100)
         self.scale_mic.connect_changed(self._on_mic_scale)
         mic_row.pack_start(self.scale_mic, True, True, 0)
-        self.lbl_mic_vol = Gtk.Label(label=mic_info["label"], xalign=1)
+        self.lbl_mic_vol = Gtk.Label(label="...", xalign=1)
         self.lbl_mic_vol.set_width_chars(6)
         mic_row.pack_start(self.lbl_mic_vol, False, False, 0)
         b_mic_mute = Gtk.Button(label="Muet micro")
         b_mic_mute.get_style_context().add_class("pk-tag")
-        b_mic_mute.connect("clicked", lambda *_: (toggle_mic_mute(), self._refresh_sound_async()))
+        b_mic_mute.connect(
+            "clicked",
+            lambda *_: self._run_bg(toggle_mic_mute, lambda _r: self._refresh_sound_async(force=True)),
+        )
         mic_row.pack_end(b_mic_mute, False, False, 0)
         c_in.pack_start(mic_row, False, False, 0)
         page.pack_start(c_in, False, False, 0)
 
-        # Carte Niveaux par application + Ne pas déranger
         c_apps = self._make_card("NIVEAUX PAR APPLICATION & NOTIFICATIONS")
         dnd_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         dnd_row.pack_start(Gtk.Label(label="Ne pas déranger (couper les popups notifications) :", xalign=0), True, True, 0)
-        self.sw_dnd = CyberSwitch(active=get_dnd_state(), accent_hex=_ac, secondary_hex=_sc)
-        self.sw_dnd.connect_toggled(lambda *_a: (toggle_dnd(), self.lbl_status.set_text("DND modifié")))
+        self.sw_dnd = CyberSwitch(active=False, accent_hex=_ac, secondary_hex=_sc)
+        self.sw_dnd.connect_toggled(self._on_dnd_toggled)
         dnd_row.pack_end(self.sw_dnd, False, False, 0)
         c_apps.pack_start(dnd_row, False, False, 0)
 
@@ -731,53 +868,71 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page.pack_start(c_apps, False, False, 0)
         return page
 
+    def _on_dnd_toggled(self, *_args: Any) -> None:
+        if self._audio_lock:
+            return
+        self._run_bg(toggle_dnd, lambda _r: self.lbl_status.set_text("DND modifié"))
+
+    def _on_bal_scale(self, s: Any) -> None:
+        if self._audio_lock:
+            return
+        val = float(s.get_value())
+        self.lbl_status.set_text(f"balance : {val:+.1f}")
+        self._debounce("aud_bal", 60, lambda v=val: self._run_bg(lambda: set_audio_balance(v)))
+
     def _on_overamp_toggled(self, sw: Any, _pspec: Any) -> None:
         on = bool(sw.get_active())
-        save_audio_settings(overamplification=on)
         max_lim = 150 if on else 100
         self.scale_vol.set_range(0, max_lim)
         if not on and self.scale_vol.get_value() > 100:
             self.scale_vol.set_value(100)
         self.lbl_status.set_text(f"Overamplification : {'150%' if on else '100%'}")
+        self._run_bg(lambda: save_audio_settings(overamplification=on))
 
     def _on_vol_scale(self, scale: Any) -> None:
         if self._audio_lock:
             return
         v = int(round(scale.get_value()))
         max_lim = 150 if self.sw_overamp.get_active() else 100
-        set_volume(v, relative=False, max_pct=max_lim)
         self.lbl_out_vol.set_text(f"{v}%")
+        self._debounce("aud_vol", 60, lambda val=v, mx=max_lim: self._run_bg(lambda: set_volume(val, relative=False, max_pct=mx)))
 
     def _on_mic_scale(self, scale: Any) -> None:
         if self._audio_lock:
             return
         v = int(round(scale.get_value()))
-        set_mic_volume(v)
         self.lbl_mic_vol.set_text(f"{v}%")
+        self._debounce("aud_mic", 60, lambda val=v: self._run_bg(lambda: set_mic_volume(val)))
 
     def _on_sink_changed(self, combo: Gtk.ComboBoxText) -> None:
         if self._audio_lock:
             return
         sid = combo.get_active_id()
         if sid:
-            self.lbl_status.set_text(set_default_audio_sink(sid)[1])
+            self._run_bg(lambda s=sid: set_default_audio_sink(s)[1], lambda msg: self.lbl_status.set_text(msg))
 
     def _on_source_changed(self, combo: Gtk.ComboBoxText) -> None:
         if self._audio_lock:
             return
         sid = combo.get_active_id()
         if sid:
-            self.lbl_status.set_text(set_default_audio_source(sid)[1])
+            self._run_bg(lambda s=sid: set_default_audio_source(s)[1], lambda msg: self.lbl_status.set_text(msg))
 
-    def _refresh_sound_async(self) -> None:
+    def _refresh_sound_async(self, force: bool = True) -> None:
+        if not self._should_refresh("sound", force=force):
+            return
+
         def _w() -> None:
             sinks = list_audio_sinks()
             sources = list_audio_sources()
             streams = list_audio_streams()
             vol = get_volume()
             mic = get_mic_volume()
+            dnd = get_dnd_state()
 
             def _apply() -> bool:
+                if self._destroyed:
+                    return False
                 self._audio_lock = True
                 try:
                     self.combo_sink.remove_all()
@@ -790,6 +945,10 @@ class SettingsWindow(BaseMinimalViewerWindow):
                         self.combo_source.append(sr["id"], sr["label"])
                         if sr["active"]:
                             self.combo_source.set_active_id(sr["id"])
+                    max_lim = 150 if self.sw_overamp.get_active() else 100
+                    self.scale_vol.set_value(min(max_lim, vol["percent"]), emit=False)
+                    self.scale_mic.set_value(min(150, mic["percent"]), emit=False)
+                    self.sw_dnd.set_active(bool(dnd), emit=False)
                     self.lbl_out_vol.set_text(vol["label"])
                     self.lbl_mic_vol.set_text(mic["label"])
                     for ch in self.streams_box.get_children():
@@ -798,12 +957,23 @@ class SettingsWindow(BaseMinimalViewerWindow):
                         l = Gtk.Label(label="Aucune application audio en lecture actuellement.", xalign=0)
                         l.get_style_context().add_class("pk-muted")
                         self.streams_box.pack_start(l, False, False, 0)
+                    _tc = self.theme_engine.get_active_theme()["colors"]
                     for st in streams:
                         r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                         r.pack_start(Gtk.Label(label=st["name"], xalign=0), False, False, 0)
-                        _tc = self.theme_engine.get_active_theme()["colors"]
-                        sc = SegmentedSlider(0, 150, 2, st["volume"], segments=16, accent_hex=_tc.get("accent", "#38bdf8"), secondary_hex=_tc.get("accent_secondary", "#ff4b2b"), warn_above=100)
-                        sc.connect_changed(lambda w, i=st["id"]: set_stream_volume(i, int(round(w.get_value()))))
+                        sc = SegmentedSlider(
+                            0, 150, 2, st["volume"], segments=16,
+                            accent_hex=_tc.get("accent", "#38bdf8"),
+                            secondary_hex=_tc.get("accent_secondary", "#ff4b2b"),
+                            warn_above=100,
+                        )
+                        sc.connect_changed(
+                            lambda w, i=st["id"]: self._debounce(
+                                f"stream_{i}",
+                                60,
+                                lambda sid=i, val=int(round(w.get_value())): self._run_bg(lambda: set_stream_volume(sid, val)),
+                            )
+                        )
                         r.pack_start(sc, True, True, 0)
                         self.streams_box.pack_start(r, False, False, 0)
                     self.streams_box.show_all()
@@ -820,39 +990,37 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         page.set_border_width(14)
 
-        bat = get_battery()
         c_bat = self._make_card("ALIMENTATION & PROFIL D'ÉNERGIE")
-        c_bat.pack_start(Gtk.Label(label=f"Batterie : {bat['percent']}% ({bat['status']})   |   RAM utilisée : {get_ram_percent()}%", xalign=0), False, False, 0)
+        self.lbl_bat_ram = Gtk.Label(label="Batterie : ...   |   RAM utilisée : ...", xalign=0)
+        c_bat.pack_start(self.lbl_bat_ram, False, False, 0)
 
-        prof = get_power_profile()
         row_p = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._pow_btns: Dict[str, Gtk.Button] = {}
         for pid, plbl in (("power-saver", "◇ Économie"), ("balanced", "≡ Équilibré"), ("performance", "⚡ Performance MAX")):
             b = Gtk.Button(label=plbl)
-            b.get_style_context().add_class("pk-tag-active" if pid == prof["active"] else "pk-tag")
+            b.get_style_context().add_class("pk-tag-active" if pid == "balanced" else "pk-tag")
             b.connect("clicked", lambda *_, p=pid: self._select_power_profile(p))
             self._pow_btns[pid] = b
             row_p.pack_start(b, True, True, 0)
         c_bat.pack_start(row_p, False, False, 0)
 
-        _pdesc = {
+        self._pow_descs = {
             "power-saver": "ÉCO : bride le CPU, coupe animations/blur/fond animé et passe en veille après 2 min.",
             "balanced": "ÉQUILIBRÉ : bureau complet normal avec animations, fond choisi et veille 10 min.",
             "performance": "FULL PERF : coupe tous les démons de fond (avatar, fond animé, effets) pour dédier 100 % au jeu / apps actives.",
         }
-        self.lbl_pow_desc = Gtk.Label(label=_pdesc.get(prof["active"], _pdesc["balanced"]), xalign=0)
+        self.lbl_pow_desc = Gtk.Label(label=self._pow_descs["balanced"], xalign=0)
         self.lbl_pow_desc.set_line_wrap(True)
         self.lbl_pow_desc.get_style_context().add_class("pk-muted")
         c_bat.pack_start(self.lbl_pow_desc, False, False, 0)
         page.pack_start(c_bat, False, False, 0)
 
         c_idle = self._make_card("DÉLAI AVANT VERROUILLAGE & VEILLE ÉCRAN")
-        cur_idle = get_idle_timeout()
         row_i = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._idle_btns: Dict[int, Gtk.Button] = {}
         for mins, lbl in ((2, "2 min"), (5, "5 min"), (10, "10 min"), (15, "15 min"), (30, "30 min"), (0, "Jamais")):
             b = Gtk.Button(label=lbl)
-            b.get_style_context().add_class("pk-tag-active" if cur_idle == mins else "pk-tag")
+            b.get_style_context().add_class("pk-tag-active" if mins == 10 else "pk-tag")
             b.connect("clicked", lambda *_, m=mins: self._select_idle(m))
             self._idle_btns[mins] = b
             row_i.pack_start(b, True, True, 0)
@@ -860,25 +1028,62 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page.pack_start(c_idle, False, False, 0)
         return page
 
+    def _refresh_power_async(self, force: bool = True) -> None:
+        if not self._should_refresh("power", force=force):
+            return
+
+        def _w() -> None:
+            bat = get_battery()
+            ram = get_ram_percent()
+            prof = get_power_profile()
+            idle_m = get_idle_timeout()
+
+            def _apply() -> bool:
+                if self._destroyed:
+                    return False
+                self.lbl_bat_ram.set_text(f"Batterie : {bat['percent']}% ({bat['status']})   |   RAM utilisée : {ram}%")
+                act_p = prof.get("active", "balanced")
+                self.lbl_pow_desc.set_text(self._pow_descs.get(act_p, self._pow_descs["balanced"]))
+                for k, b in self._pow_btns.items():
+                    ctx = b.get_style_context()
+                    ctx.remove_class("pk-tag-active")
+                    ctx.remove_class("pk-tag")
+                    ctx.add_class("pk-tag-active" if k == act_p else "pk-tag")
+                for k, b in self._idle_btns.items():
+                    ctx = b.get_style_context()
+                    ctx.remove_class("pk-tag-active")
+                    ctx.remove_class("pk-tag")
+                    ctx.add_class("pk-tag-active" if k == idle_m else "pk-tag")
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_w, daemon=True).start()
+
     def _select_power_profile(self, pid: str) -> None:
-        _, msg = set_power_profile(pid)
-        self.lbl_status.set_text(msg)
-        if hasattr(self, "lbl_pow_desc"):
-            self.lbl_pow_desc.set_text(msg)
         for k, b in self._pow_btns.items():
             ctx = b.get_style_context()
             ctx.remove_class("pk-tag-active")
             ctx.remove_class("pk-tag")
             ctx.add_class("pk-tag-active" if k == pid else "pk-tag")
+        if hasattr(self, "lbl_pow_desc"):
+            self.lbl_pow_desc.set_text(self._pow_descs.get(pid, self._pow_descs["balanced"]))
+        self.lbl_status.set_text(f"profil : {pid}...")
+        self._run_bg(
+            lambda: set_power_profile(pid)[1],
+            lambda msg: (self.lbl_status.set_text(msg), self.lbl_pow_desc.set_text(msg) if hasattr(self, "lbl_pow_desc") else None),
+        )
 
     def _select_idle(self, mins: int) -> None:
-        _, msg = set_idle_timeout(mins)
-        self.lbl_status.set_text(msg)
         for k, b in self._idle_btns.items():
             ctx = b.get_style_context()
             ctx.remove_class("pk-tag-active")
             ctx.remove_class("pk-tag")
             ctx.add_class("pk-tag-active" if k == mins else "pk-tag")
+        self._run_bg(
+            lambda: set_idle_timeout(mins)[1],
+            lambda msg: self.lbl_status.set_text(msg),
+        )
 
     # ── 6. SOURIS & PAVÉ TACTILE ────────────────────────────────────────
     def _build_mouse_page(self) -> Gtk.Widget:
@@ -924,15 +1129,15 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         b_app = Gtk.Button(label="✓ Appliquer Souris & Pavé tactile")
         b_app.get_style_context().add_class("pk-tag-active")
-        b_app.connect("clicked", lambda *_: self.lbl_status.set_text(
-            apply_input_settings(
-                self.scale_sens.get_value(),
-                self.combo_accel.get_active_id() or "adaptive",
-                self.sw_lh.get_active(),
-                self.sw_nat.get_active(),
-                self.sw_tap.get_active(),
-            )[1]
-        ))
+        b_app.connect(
+            "clicked",
+            lambda *_: self._run_bg(
+                lambda sens=self.scale_sens.get_value(), acc=self.combo_accel.get_active_id() or "adaptive",
+                lh=self.sw_lh.get_active(), nat=self.sw_nat.get_active(), tap=self.sw_tap.get_active():
+                apply_input_settings(sens, acc, lh, nat, tap)[1],
+                lambda msg: self.lbl_status.set_text(msg),
+            ),
+        )
         c_m.pack_start(b_app, False, False, 0)
         page.pack_start(c_m, False, False, 0)
         return page
@@ -991,30 +1196,35 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
     def _save_keybindings(self) -> None:
         mapping = {k: e.get_text().strip() for k, e in self._kb_entries.items() if e.get_text().strip()}
-        _, msg = save_custom_keybindings(mapping)
-        self.lbl_status.set_text(msg)
+        self.lbl_status.set_text("application des raccourcis...")
+        self._run_bg(
+            lambda: save_custom_keybindings(mapping)[1],
+            lambda msg: self.lbl_status.set_text(msg),
+        )
 
     def _reset_keybindings(self) -> None:
         from app.pk_sysutils import DEFAULT_KEYBINDINGS
-        save_custom_keybindings({})
+
         for rec in DEFAULT_KEYBINDINGS:
             if rec["id"] in self._kb_entries:
                 self._kb_entries[rec["id"]].set_text(rec["keys"])
-        self.lbl_status.set_text("Raccourcis réinitialisés par défaut")
+        self._run_bg(
+            lambda: save_custom_keybindings({}),
+            lambda _r: self.lbl_status.set_text("Raccourcis réinitialisés par défaut"),
+        )
 
-    # ── 8. APPARENCE, ACCENTUATION, FONDS DYNAMIQUES & SYSTÈME ──────────
+    # ── 8. APPARENCE, ACCENTUATION & FONDS DYNAMIQUES ───────────────────
     def _build_appearance_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         page.set_border_width(14)
         _tc = self.theme_engine.get_active_theme()["colors"]
         _ac, _sc = _tc.get("accent", "#38bdf8"), _tc.get("accent_secondary", "#ff4b2b")
 
-        # 8a. Base Monochrome + Couleur d'accentuation libre
         c_acc = self._make_card("COULEUR D'ACCENTUATION (SUR BASE MONOCHROME)")
         acc_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._accent_btns: Dict[str, Gtk.Button] = {}
         cur_acc = self.theme_engine.get_accent_color().lower()
-        for aid, aname, ahex, asec in ACCENT_PRESETS:
+        for _aid, aname, ahex, asec in ACCENT_PRESETS:
             b = Gtk.Button(label=aname.split()[0])
             b.set_tooltip_text(f"{aname} ({ahex})")
             b.get_style_context().add_class("pk-tag-active" if ahex.lower() == cur_acc else "pk-tag")
@@ -1067,7 +1277,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_op.pack_start(op_row, False, False, 0)
         page.pack_start(c_op, False, False, 0)
 
-        # 8b. Mode d'arrondi des fenêtres (Angles nets vs Fenêtres arrondies 12 px)
         c_round = self._make_card("STYLE DES FENÊTRES (COINS)")
         round_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         round_row.set_homogeneous(True)
@@ -1084,7 +1293,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_round.pack_start(round_row, False, False, 0)
         page.pack_start(c_round, False, False, 0)
 
-        # 8c. Galerie Fonds d'écran façon Ubuntu (drag & drop dossiers multi-bureaux + import + accent adaptatif)
         c_wall = self._make_card("ARRIÈRE-PLAN & DOSSIERS PAR BUREAU")
         wcfg = self._wall_mod.load_wallpaper_config(self._wall_cfg_path())
         self._wall_btns: Dict[str, Gtk.Button] = {}
@@ -1172,7 +1380,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
         page.pack_start(c_wall, False, False, 0)
         self._rebuild_wallpaper_gallery()
 
-        # 8d. Barre & Animations
         c_bar = self._make_card("BARRE & ANIMATIONS")
         bcfg = self._load_bar_cfg()
         self._bar_style_btns: Dict[str, Gtk.Button] = {}
@@ -1236,12 +1443,13 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         c_sys = self._make_card("MISES À JOUR & SYSTÈME")
         ed_info = get_system_edition()
-        sys_lbl = Gtk.Label(
-            label=f"Édition installée : {ed_info['edition'].upper()} (fixée à l'installation)   |   RAM : {get_ram_percent()}%",
+        self._sys_edition = ed_info["edition"].upper()
+        self.lbl_sys_info = Gtk.Label(
+            label=f"Édition installée : {self._sys_edition} (fixée à l'installation)   |   RAM : ...",
             xalign=0,
         )
-        sys_lbl.get_style_context().add_class("pk-muted")
-        c_sys.pack_start(sys_lbl, False, False, 0)
+        self.lbl_sys_info.get_style_context().add_class("pk-muted")
+        c_sys.pack_start(self.lbl_sys_info, False, False, 0)
         b_upd = Gtk.Button(label="↻ Lancer les mises à jour système")
         b_upd.get_style_context().add_class("pk-tag-active")
         b_upd.connect(
@@ -1253,6 +1461,16 @@ class SettingsWindow(BaseMinimalViewerWindow):
         c_sys.pack_start(b_upd, False, False, 0)
         page.pack_start(c_sys, False, False, 0)
         return page
+
+    def _refresh_system_async(self, force: bool = True) -> None:
+        if not self._should_refresh("system", force=force):
+            return
+        self._run_bg(
+            get_ram_percent,
+            lambda ram: self.lbl_sys_info.set_text(
+                f"Édition installée : {self._sys_edition} (fixée à l'installation)   |   RAM : {ram}%"
+            ),
+        )
 
     def _wall_cfg_path(self) -> Path:
         env_p = os.environ.get("PROJECT_K_WALL_CFG_PATH", "").strip()
@@ -1286,76 +1504,139 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 continue
         return 1
 
-    def _load_thumb_pixbuf(self, wp: Path, w: int, h: int) -> Any:
+    # ── Vignettes avec cache RAM + Disque + chargement asynchrone ───────
+    def _file_sig(self, wp: Path) -> Tuple[str, int]:
+        norm = self._wall_mod._norm_wall_path(wp)
         try:
-            return GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), w, h, True)
-        except Exception:
-            pass
-        try:
-            import io
-            from PIL import Image
+            mtime_ns = int(wp.stat().st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        return (norm, mtime_ns)
 
-            with Image.open(str(wp)) as im:
-                im = im.convert("RGBA")
-                im.thumbnail((w, h))
-                buf = io.BytesIO()
-                im.save(buf, format="PNG")
-            loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-            loader.write(buf.getvalue())
-            loader.close()
-            return loader.get_pixbuf()
-        except Exception:
-            return None
+    def _thumb_disk_path(self, norm: str, mtime_ns: int, w: int, h: int) -> Path:
+        digest = hashlib.sha1(norm.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        return THUMB_CACHE_DIR / f"{digest}_{mtime_ns}_{w}x{h}.jpg"
 
-    def _set_accent(self, hex_color: str, secondary: Optional[str]) -> None:
-        clean = (hex_color or "").strip()
-        if not clean.startswith("#"):
-            clean = "#" + clean
-        self.theme_engine.set_accent_color(clean, secondary=secondary)
-        self._apply_css()
-        self.on_theme_changed()
-        self.lbl_status.set_text(f"accent : {self.theme_engine.get_accent_color()}")
-        self.queue_draw()
-
-    def _set_window_rounding_mode(self, mode: str) -> None:
-        eff = self.theme_engine.set_window_rounding_mode(mode, reload=not self.theme_engine.dry_run)
-        self._apply_css()
-        for k, b in (("sharp", getattr(self, "btn_round_sharp", None)), ("rounded", getattr(self, "btn_round_soft", None))):
-            if b is None:
-                continue
-            ctx = b.get_style_context()
-            ctx.remove_class("pk-tag-active")
-            ctx.remove_class("pk-tag")
-            ctx.add_class("pk-tag-active" if k == eff else "pk-tag")
-        self.lbl_status.set_text(
-            f"coins : {'arrondis 12 px' if eff == 'rounded' else 'angles nets'}"
-        )
-        self.queue_draw()
-
-    def _set_theme(self, tid: str) -> None:
-        self.theme_engine.set_active_theme(tid)
-        self._apply_css()
-        self.on_theme_changed()
-        self.lbl_status.set_text(f"thème : {tid}")
-        if not self.theme_engine.dry_run:
+    def _cache_put_thumb(self, key: Tuple[str, int, int, int], pb: Any) -> None:
+        if len(self._thumb_cache) >= _THUMB_CACHE_MAX:
             try:
-                wcfg = self._wall_mod.load_wallpaper_config()
-                if wcfg.get("mode") in ("wireframe", "cosmic"):
-                    self._wall_mod.apply_wallpaper(wcfg["mode"], "")
+                self._thumb_cache.pop(next(iter(self._thumb_cache)))
+            except StopIteration:
+                pass
+        self._thumb_cache[key] = pb
+
+    def _load_thumb_pixbuf(self, wp: Path, w: int, h: int) -> Any:
+        norm, mtime_ns = self._file_sig(wp)
+        key = (norm, mtime_ns, w, h)
+        cached = self._thumb_cache.get(key)
+        if cached is not None:
+            return cached
+
+        dry_run = os.environ.get("PROJECT_K_DRY_RUN") == "1"
+        disk_p = self._thumb_disk_path(norm, mtime_ns, w, h)
+        if not dry_run and disk_p.is_file():
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file(str(disk_p))
+                self._cache_put_thumb(key, pb)
+                return pb
             except Exception:
                 pass
-        self.queue_draw()
 
-    def on_theme_changed(self) -> None:
-        theme = self.theme_engine.get_active_theme()
-        tid = theme["id"]
-        ac = theme["colors"].get("accent", "#38bdf8")
-        sc = theme["colors"].get("accent_secondary", "#ff4b2b")
-        for k, b in getattr(self, "_theme_btns", {}).items():
-            ctx = b.get_style_context()
-            ctx.remove_class("pk-tag-active")
-            ctx.remove_class("pk-tag")
-            ctx.add_class("pk-tag-active" if k == tid else "pk-tag")
+        pb = None
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), w, h, True)
+        except Exception:
+            try:
+                import io
+                from PIL import Image
+
+                with Image.open(str(wp)) as im:
+                    im = im.convert("RGBA")
+                    im.thumbnail((w, h))
+                    buf = io.BytesIO()
+                    im.save(buf, format="PNG")
+                loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+                loader.write(buf.getvalue())
+                loader.close()
+                pb = loader.get_pixbuf()
+            except Exception:
+                return None
+
+        if pb is not None:
+            self._cache_put_thumb(key, pb)
+            if not dry_run and mtime_ns > 0:
+                try:
+                    THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    tmp_p = disk_p.with_suffix(f".tmp.{threading.get_ident()}")
+                    pb.savev(str(tmp_p), "jpeg", ["quality"], ["85"])
+                    os.replace(tmp_p, disk_p)
+                except Exception:
+                    try:
+                        tmp_p.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+        return pb
+
+    def _extract_accent_cached(self, wp: Path) -> str:
+        norm, mtime_ns = self._file_sig(wp)
+        ckey = (norm, mtime_ns)
+        if ckey in self._accent_cache:
+            return self._accent_cache[ckey]
+        src = wp
+        if os.environ.get("PROJECT_K_DRY_RUN") != "1":
+            disk_thumb = self._thumb_disk_path(norm, mtime_ns, 156, 88)
+            if disk_thumb.is_file():
+                src = disk_thumb
+        col = self._wall_mod.extract_dominant_accent(src)
+        self._accent_cache[ckey] = col
+        return col
+
+    def _load_thumbs_async(self, gen: int, is_drawer: bool, items: List[Tuple[Path, int, int, Gtk.Image, Optional[List[Any]]]]) -> None:
+        if not items:
+            return
+
+        def _worker() -> None:
+            batch: List[Tuple[Gtk.Image, Any, Optional[List[Any]]]] = []
+
+            def _flush(b: List[Tuple[Gtk.Image, Any, Optional[List[Any]]]]) -> bool:
+                if self._destroyed:
+                    return False
+                cur_gen = self._drawer_thumb_gen if is_drawer else self._thumb_gen
+                if cur_gen != gen:
+                    return False
+                for img_w, pb_obj, drag_ref in b:
+                    if drag_ref is not None:
+                        drag_ref[0] = pb_obj
+                    img_w.set_from_pixbuf(pb_obj)
+                    img_w.show()
+                return False
+
+            for wp, tw, th, img_w, drag_ref in items:
+                if self._destroyed:
+                    return
+                cur_gen = self._drawer_thumb_gen if is_drawer else self._thumb_gen
+                if cur_gen != gen:
+                    return
+                pb = self._load_thumb_pixbuf(wp, tw, th)
+                if pb is None:
+                    continue
+                batch.append((img_w, pb, drag_ref))
+                if len(batch) >= 4:
+                    payload = batch
+                    batch = []
+                    GLib.idle_add(_flush, payload)
+            if batch:
+                GLib.idle_add(_flush, batch)
+            try:
+                from app.pk_mem import trim_process_memory
+
+                trim_process_memory()
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _sync_accent_ui(self, ac: str, sc: str) -> None:
         cur_acc = ac.lower()
         for hx, b in getattr(self, "_accent_btns", {}).items():
             ctx = b.get_style_context()
@@ -1369,12 +1650,118 @@ class SettingsWindow(BaseMinimalViewerWindow):
             if w is not None and hasattr(w, "set_theme_colors"):
                 w.set_theme_colors(ac, sc)
 
+    def _set_accent(self, hex_color: str, secondary: Optional[str]) -> None:
+        clean = (hex_color or "").strip()
+        if not clean.startswith("#"):
+            clean = "#" + clean
+        self.lbl_status.set_text(f"accent : {clean}...")
+
+        def _do() -> Tuple[str, str]:
+            self.theme_engine.set_accent_color(clean, secondary=secondary)
+            theme = self.theme_engine.get_active_theme()
+            return (theme["colors"].get("accent", clean), theme["colors"].get("accent_secondary", "#ff4b2b"))
+
+        def _done(_res: Tuple[str, str]) -> None:
+            self._apply_css()
+            self.on_theme_changed()
+            self.lbl_status.set_text(f"accent : {self.theme_engine.get_accent_color()}")
+            self.queue_draw()
+
+        self._run_bg(_do, _done)
+
+    def _set_window_rounding_mode(self, mode: str) -> None:
+        for k, b in (("sharp", getattr(self, "btn_round_sharp", None)), ("rounded", getattr(self, "btn_round_soft", None))):
+            if b is None:
+                continue
+            ctx = b.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if k == mode else "pk-tag")
+
+        def _done(eff: str) -> None:
+            self._apply_css()
+            for k, b in (("sharp", getattr(self, "btn_round_sharp", None)), ("rounded", getattr(self, "btn_round_soft", None))):
+                if b is None:
+                    continue
+                ctx = b.get_style_context()
+                ctx.remove_class("pk-tag-active")
+                ctx.remove_class("pk-tag")
+                ctx.add_class("pk-tag-active" if k == eff else "pk-tag")
+            self.lbl_status.set_text(f"coins : {'arrondis 12 px' if eff == 'rounded' else 'angles nets'}")
+            self.queue_draw()
+
+        self._run_bg(
+            lambda: self.theme_engine.set_window_rounding_mode(mode, reload=not self.theme_engine.dry_run),
+            _done,
+        )
+
+    def _set_theme(self, tid: str) -> None:
+        for k, b in getattr(self, "_theme_btns", {}).items():
+            ctx = b.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if k == tid else "pk-tag")
+        self.lbl_status.set_text(f"thème : {tid}...")
+
+        def _do() -> None:
+            self.theme_engine.set_active_theme(tid)
+            if not self.theme_engine.dry_run:
+                try:
+                    wcfg = self._wall_mod.load_wallpaper_config()
+                    if wcfg.get("mode") in ("wireframe", "cosmic"):
+                        self._wall_mod.apply_wallpaper(wcfg["mode"], "")
+                except Exception:
+                    pass
+
+        def _done(_r: Any) -> None:
+            self._apply_css()
+            self.on_theme_changed()
+            self.lbl_status.set_text(f"thème : {tid}")
+            self.queue_draw()
+
+        self._run_bg(_do, _done)
+
+    def on_theme_changed(self) -> None:
+        theme = self.theme_engine.get_active_theme()
+        tid = theme["id"]
+        ac = theme["colors"].get("accent", "#38bdf8")
+        sc = theme["colors"].get("accent_secondary", "#ff4b2b")
+        for k, b in getattr(self, "_theme_btns", {}).items():
+            ctx = b.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if k == tid else "pk-tag")
+        self._sync_accent_ui(ac, sc)
+
     def _on_opacity_changed(self, scale: Any) -> None:
         pct = int(round(scale.get_value()))
         self.lbl_op_val.set_text(f"{pct}%")
-        self.theme_engine.set_opacity(round(pct / 100.0, 2))
-        self._apply_css()
-        self.queue_draw()
+        val = round(pct / 100.0, 2)
+        self._debounce(
+            "opacity",
+            90,
+            lambda v=val: self._run_bg(
+                lambda: self.theme_engine.set_opacity(v),
+                lambda _r: (self._apply_css(), self.queue_draw()),
+            ),
+        )
+
+    def _sync_gallery_active_state(self, per_ws: bool, active_library: str, active_path: str) -> None:
+        norm_act = self._wall_mod._norm_wall_path(active_path) if active_path else ""
+        for fname, (card_btn, ck_lbl) in self._folder_tile_widgets.items():
+            is_act = per_ws and (active_library == fname)
+            ctx = card_btn.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if is_act else "pk-tag")
+            ck_lbl.set_visible(is_act)
+        for wp_norm, (card_btn, _ov, badge_lbl) in self._wall_tile_widgets.items():
+            is_act = (not per_ws) and bool(norm_act) and (wp_norm == norm_act)
+            ctx = card_btn.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if is_act else "pk-tag")
+            badge_lbl.set_visible(is_act)
 
     def _set_wallpaper(self, mode: str, path: str) -> None:
         cfg_p = self._wall_cfg_path()
@@ -1388,51 +1775,70 @@ class SettingsWindow(BaseMinimalViewerWindow):
             active_library="",
             per_workspace=False,
         )
-        if not self.theme_engine.dry_run:
-            self._wall_mod.apply_wallpaper(mode, path)
         for m, b in self._wall_btns.items():
             ctx = b.get_style_context()
             ctx.remove_class("pk-tag-active")
             ctx.remove_class("pk-tag")
             ctx.add_class("pk-tag-active" if m == mode else "pk-tag")
         self.lbl_wall_path.set_text(path if (mode in ("image", "video") and path) else "PNG / JPG / WEBP / MP4 / GIF")
-        if auto_adapt and mode == "image" and path:
-            try:
-                col = self._wall_mod.extract_dominant_accent(Path(os.path.expanduser(path)))
-                self._set_accent(col, None)
-                self.lbl_status.set_text(f"fond d'écran : {mode} · accent auto {col}")
-            except Exception:
-                self.lbl_status.set_text(f"fond d'écran : {mode}")
-        else:
-            self.lbl_status.set_text(f"fond d'écran : {mode}")
-        if hasattr(self, "wall_flow"):
+
+        if self._wall_tile_widgets or self._folder_tile_widgets:
+            self._sync_gallery_active_state(False, "", path if mode in ("image", "video") else "")
+        elif hasattr(self, "wall_flow"):
             self._rebuild_wallpaper_gallery()
+
+        if self.theme_engine.dry_run:
+            if auto_adapt and mode == "image" and path:
+                try:
+                    col = self._extract_accent_cached(Path(os.path.expanduser(path)))
+                    self._set_accent(col, None)
+                    self.lbl_status.set_text(f"fond d'écran : {mode} · accent auto {col}")
+                except Exception:
+                    self.lbl_status.set_text(f"fond d'écran : {mode}")
+            else:
+                self.lbl_status.set_text(f"fond d'écran : {mode}")
+            return
+
+        self.lbl_status.set_text(f"application du fond ({mode})...")
+
+        def _do() -> Optional[str]:
+            # apply_wallpaper gère déjà extract_dominant_accent + set_accent_color(reload=True)
+            self._wall_mod.apply_wallpaper(mode, path)
+            if auto_adapt and mode == "image" and path:
+                try:
+                    self.theme_engine.load_settings()
+                    return self.theme_engine.get_accent_color()
+                except Exception:
+                    return None
+            return None
+
+        def _done(col: Optional[str]) -> None:
+            if col:
+                self._apply_css()
+                self.on_theme_changed()
+                self.lbl_status.set_text(f"fond d'écran : {mode} · accent auto {col}")
+            else:
+                self.lbl_status.set_text(f"fond d'écran : {mode}")
+            self.queue_draw()
+
+        self._run_bg(_do, _done)
 
     def _toggle_auto_adapt(self, enabled: bool) -> None:
         cfg_p = self._wall_cfg_path()
         wcfg = self._wall_mod.load_wallpaper_config(cfg_p)
         self._wall_mod.save_wallpaper_config(wcfg["mode"], wcfg["path"], cfg_path=cfg_p, auto_adapt=bool(enabled))
         if enabled and wcfg.get("mode") == "image" and wcfg.get("path"):
-            col = self._wall_mod.extract_dominant_accent(Path(os.path.expanduser(str(wcfg["path"]))))
-            self._set_accent(col, None)
-            self.lbl_status.set_text(f"adaptation auto ON · accent {col}")
+            p = Path(os.path.expanduser(str(wcfg["path"])))
+            self._run_bg(
+                lambda: self._extract_accent_cached(p),
+                lambda col: (self._set_accent(col, None), self.lbl_status.set_text(f"adaptation auto ON · accent {col}")),
+            )
         else:
             self.lbl_status.set_text("adaptation auto : ON" if enabled else "adaptation auto : OFF")
 
     def _set_fx_style(self, style: str) -> None:
         if style not in ("cyber_scan", "minimal_frame", "off"):
             style = "cyber_scan"
-        self._update_bar_cfg(fx_style=style, ascii_fx_enabled=(style != "off"), restart_bar=False)
-        fx_bin = PROJECT_ROOT / "native" / "bin" / "pk-fx"
-        if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY"):
-            shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
-            if shelld_chk.returncode == 0:
-                subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
-            elif fx_bin.exists():
-                # Garder pk-fx actif même si style == "off" afin que le HUD dimensionnel Super+Flèches fonctionne toujours.
-                chk = subprocess.run(["pgrep", "-x", "pk-fx"], capture_output=True)
-                if chk.returncode != 0:
-                    subprocess.Popen([str(fx_bin)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         for fid, bf in getattr(self, "_fx_style_btns", {}).items():
             ctx = bf.get_style_context()
             ctx.remove_class("pk-tag-active")
@@ -1440,6 +1846,19 @@ class SettingsWindow(BaseMinimalViewerWindow):
             ctx.add_class("pk-tag-active" if fid == style else "pk-tag")
         labels = {"cyber_scan": "Scan Cyber", "minimal_frame": "Cadre Minimal", "off": "Désactivée"}
         self.lbl_status.set_text(f"animation fenêtres : {labels[style]}")
+        self._update_bar_cfg(fx_style=style, ascii_fx_enabled=(style != "off"), restart_bar=False)
+        fx_bin = PROJECT_ROOT / "native" / "bin" / "pk-fx"
+        if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY"):
+            def _notify_fx() -> None:
+                shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
+                if shelld_chk.returncode == 0:
+                    subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
+                elif fx_bin.exists():
+                    chk = subprocess.run(["pgrep", "-x", "pk-fx"], capture_output=True)
+                    if chk.returncode != 0:
+                        subprocess.Popen([str(fx_bin)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+            self._run_bg(_notify_fx)
 
     def _toggle_ascii_fx(self, enabled: bool) -> None:
         self._set_fx_style("cyber_scan" if enabled else "off")
@@ -1467,8 +1886,16 @@ class SettingsWindow(BaseMinimalViewerWindow):
         widget.connect("drag-leave", _on_leave)
 
     def _rebuild_wallpaper_gallery(self) -> None:
+        self._thumb_gen += 1
+        gen = self._thumb_gen
+        self._wall_tile_widgets.clear()
+        self._folder_tile_widgets.clear()
         for ch in self.wall_flow.get_children():
             self.wall_flow.remove(ch)
+
+        dry_run = os.environ.get("PROJECT_K_DRY_RUN") == "1"
+        pending_thumbs: List[Tuple[Path, int, int, Gtk.Image, Optional[List[Any]]]] = []
+
         cfg_p = self._wall_cfg_path()
         wcfg = self._wall_mod.load_wallpaper_config(cfg_p)
         libs = wcfg.get("libraries") if isinstance(wcfg.get("libraries"), dict) else {}
@@ -1488,7 +1915,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
             for p in clean_list:
                 grouped_paths.add(self._wall_mod._norm_wall_path(p))
 
-        # A. Tuiles Dossiers (mosaïque 2x2) : clic = activer rotation B1, B2… puis répétition
+        # A. Tuiles Dossiers (mosaïque 2x2)
         for fname, fpaths in folder_entries:
             is_active_folder = per_ws and (act_lib == fname)
             card_btn = Gtk.Button()
@@ -1515,13 +1942,20 @@ class SettingsWindow(BaseMinimalViewerWindow):
                         cell.pack_start(extra, True, True, 0)
                     else:
                         fp = Path(os.path.expanduser(fpaths[idx]))
-                        pb = self._load_thumb_pixbuf(fp, 74, 34)
-                        if pb is not None:
-                            cell.pack_start(Gtk.Image.new_from_pixbuf(pb), True, True, 0)
+                        norm, mtime_ns = self._file_sig(fp)
+                        pb_ram = self._thumb_cache.get((norm, mtime_ns, 74, 34))
+                        if pb_ram is not None or dry_run:
+                            pb = pb_ram if pb_ram is not None else self._load_thumb_pixbuf(fp, 74, 34)
+                            if pb is not None:
+                                cell.pack_start(Gtk.Image.new_from_pixbuf(pb), True, True, 0)
+                            else:
+                                lf = Gtk.Label(label=f"B{idx + 1}")
+                                lf.get_style_context().add_class("pk-muted")
+                                cell.pack_start(lf, True, True, 0)
                         else:
-                            lf = Gtk.Label(label=f"B{idx + 1}")
-                            lf.get_style_context().add_class("pk-muted")
-                            cell.pack_start(lf, True, True, 0)
+                            img_slot = Gtk.Image()
+                            cell.pack_start(img_slot, True, True, 0)
+                            pending_thumbs.append((fp, 74, 34, img_slot, None))
                 grid.attach(cell, col_i, row_i, 1, 1)
 
             card_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1532,14 +1966,16 @@ class SettingsWindow(BaseMinimalViewerWindow):
             lbl_f.set_ellipsize(Pango.EllipsizeMode.END)
             lbl_f.set_max_width_chars(16)
             bar.pack_start(lbl_f, True, True, 0)
-            if is_active_folder:
-                ck = Gtk.Label(label="✓")
-                ck.get_style_context().add_class("pk-accent")
-                bar.pack_end(ck, False, False, 0)
+            ck = Gtk.Label(label="✓")
+            ck.get_style_context().add_class("pk-accent")
+            ck.set_no_show_all(True)
+            ck.set_visible(is_active_folder)
+            bar.pack_end(ck, False, False, 0)
             card_box.pack_end(bar, False, False, 0)
             card_btn.add(card_box)
 
-            # Drop Target : glisser une image sur ce dossier pour l'y ajouter
+            self._folder_tile_widgets[fname] = (card_btn, ck)
+
             card_btn.drag_dest_set(
                 Gtk.DestDefaults.ALL,
                 self._dnd_targets,
@@ -1568,7 +2004,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
             ov.add_overlay(btn_edit)
             self.wall_flow.add(ov)
 
-        # B. Tuiles Images / Vidéos autonomes (drag source + drop target pour créer un dossier)
+        # B. Tuiles Images / Vidéos autonomes
         items = self._wall_mod.list_gallery_wallpapers()
         standalone_items = [wp for wp in items if self._wall_mod._norm_wall_path(wp) not in grouped_paths]
 
@@ -1601,7 +2037,6 @@ class SettingsWindow(BaseMinimalViewerWindow):
             )
 
             ov = Gtk.Overlay()
-            thumb_pb = None
             if is_video:
                 vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 vb.set_halign(Gtk.Align.CENTER)
@@ -1614,23 +2049,33 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 vb.pack_start(ln, False, False, 0)
                 card_btn.add(vb)
             else:
-                thumb_pb = self._load_thumb_pixbuf(wp, 156, 88)
-                if thumb_pb is not None:
-                    card_btn.add(Gtk.Image.new_from_pixbuf(thumb_pb))
+                norm, mtime_ns = self._file_sig(wp)
+                pb_ram = self._thumb_cache.get((norm, mtime_ns, 156, 88))
+                drag_ref: List[Any] = [pb_ram]
+                if pb_ram is not None or dry_run:
+                    thumb_pb = pb_ram if pb_ram is not None else self._load_thumb_pixbuf(wp, 156, 88)
+                    drag_ref[0] = thumb_pb
+                    if thumb_pb is not None:
+                        card_btn.add(Gtk.Image.new_from_pixbuf(thumb_pb))
+                    else:
+                        ln = Gtk.Label(label=wp.name)
+                        ln.set_ellipsize(Pango.EllipsizeMode.END)
+                        ln.set_max_width_chars(18)
+                        card_btn.add(ln)
                 else:
-                    ln = Gtk.Label(label=wp.name)
-                    ln.set_ellipsize(Pango.EllipsizeMode.END)
-                    ln.set_max_width_chars(18)
-                    card_btn.add(ln)
+                    img_slot = Gtk.Image()
+                    img_slot.set_size_request(156, 88)
+                    card_btn.add(img_slot)
+                    pending_thumbs.append((wp, 156, 88, img_slot, drag_ref))
 
-                # Drag Source + Drop Target pour créer un dossier en déposant une image sur une autre
                 card_btn.drag_source_set(
                     Gdk.ModifierType.BUTTON1_MASK,
                     self._dnd_targets,
                     Gdk.DragAction.MOVE | Gdk.DragAction.COPY,
                 )
 
-                def _on_drag_begin(_w: Gtk.Widget, ctx: Any, pb_icon: Any = thumb_pb) -> None:
+                def _on_drag_begin(_w: Gtk.Widget, ctx: Any, dref: List[Any] = drag_ref) -> None:
+                    pb_icon = dref[0]
                     if pb_icon is not None:
                         try:
                             Gtk.drag_set_icon_pixbuf(
@@ -1675,29 +2120,29 @@ class SettingsWindow(BaseMinimalViewerWindow):
             btn_del.connect("clicked", lambda *_a, p=wp: self._delete_gallery_wallpaper(p))
             ov.add_overlay(btn_del)
 
-            if is_active:
-                badge = Gtk.Label(label="✓")
-                badge.set_halign(Gtk.Align.END)
-                badge.set_valign(Gtk.Align.END)
-                badge.set_margin_bottom(6)
-                badge.set_margin_end(6)
-                badge.get_style_context().add_class("pk-accent")
-                ov.add_overlay(badge)
+            badge = Gtk.Label(label="✓")
+            badge.set_halign(Gtk.Align.END)
+            badge.set_valign(Gtk.Align.END)
+            badge.set_margin_bottom(6)
+            badge.set_margin_end(6)
+            badge.get_style_context().add_class("pk-accent")
+            badge.set_no_show_all(True)
+            badge.set_visible(is_active)
+            ov.add_overlay(badge)
 
+            self._wall_tile_widgets[wp_norm] = (card_btn, ov, badge)
             self.wall_flow.add(ov)
 
         self.wall_flow.show_all()
         self._rebuild_folder_drawer()
-        try:
-            from app.pk_mem import trim_process_memory
-
-            trim_process_memory()
-        except Exception:
-            pass
+        if pending_thumbs:
+            self._load_thumbs_async(gen, False, pending_thumbs)
 
     def _rebuild_folder_drawer(self) -> None:
         if not hasattr(self, "folder_drawer"):
             return
+        self._drawer_thumb_gen += 1
+        dgen = self._drawer_thumb_gen
         for ch in self.folder_drawer.get_children():
             self.folder_drawer.remove(ch)
         wcfg = self._wall_mod.load_wallpaper_config(self._wall_cfg_path())
@@ -1708,6 +2153,8 @@ class SettingsWindow(BaseMinimalViewerWindow):
             self.folder_drawer.hide()
             return
         fpaths = list(libs.get(fname) or [])
+        dry_run = os.environ.get("PROJECT_K_DRY_RUN") == "1"
+        pending_drawer: List[Tuple[Path, int, int, Gtk.Image, Optional[List[Any]]]] = []
 
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.entry_folder_rename = Gtk.Entry()
@@ -1753,14 +2200,23 @@ class SettingsWindow(BaseMinimalViewerWindow):
             item_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             fp = Path(os.path.expanduser(str(lp)))
             ov = Gtk.Overlay()
-            pb = self._load_thumb_pixbuf(fp, 96, 54)
-            if pb is not None:
-                ov.add(Gtk.Image.new_from_pixbuf(pb))
+            norm, mtime_ns = self._file_sig(fp)
+            pb_ram = self._thumb_cache.get((norm, mtime_ns, 96, 54))
+            if pb_ram is not None or dry_run:
+                pb = pb_ram if pb_ram is not None else self._load_thumb_pixbuf(fp, 96, 54)
+                if pb is not None:
+                    ov.add(Gtk.Image.new_from_pixbuf(pb))
+                else:
+                    lf = Gtk.Label(label=fp.name)
+                    lf.set_ellipsize(Pango.EllipsizeMode.END)
+                    lf.set_max_width_chars(12)
+                    ov.add(lf)
             else:
-                lf = Gtk.Label(label=fp.name)
-                lf.set_ellipsize(Pango.EllipsizeMode.END)
-                lf.set_max_width_chars(12)
-                ov.add(lf)
+                img_slot = Gtk.Image()
+                img_slot.set_size_request(96, 54)
+                ov.add(img_slot)
+                pending_drawer.append((fp, 96, 54, img_slot, None))
+
             b_ws = Gtk.Label(label=f"B{idx + 1}")
             b_ws.get_style_context().add_class("pk-wall-ws-badge")
             b_ws.set_halign(Gtk.Align.START)
@@ -1793,6 +2249,8 @@ class SettingsWindow(BaseMinimalViewerWindow):
         for ch in self.folder_drawer.get_children():
             ch.show_all()
         self.folder_drawer.show()
+        if pending_drawer:
+            self._load_thumbs_async(dgen, True, pending_drawer)
 
     def _toggle_folder_drawer(self, folder_name: str) -> None:
         if not folder_name or self._open_wall_folder == folder_name:
@@ -1830,7 +2288,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         )
         if not applied:
             return
-        for m, b in self._wall_btns.items():
+        for _m, b in self._wall_btns.items():
             ctx = b.get_style_context()
             ctx.remove_class("pk-tag-active")
             ctx.remove_class("pk-tag")
@@ -1838,14 +2296,17 @@ class SettingsWindow(BaseMinimalViewerWindow):
         wcfg = self._wall_mod.load_wallpaper_config(cfg_p)
         n_imgs = len((wcfg.get("libraries") or {}).get(folder_name) or [])
         self.lbl_wall_path.set_text(f"Dossier actif : {folder_name} ({n_imgs} images · B1→B{n_imgs} en boucle)")
-        if wcfg.get("auto_adapt", True) and not self.theme_engine.dry_run:
-            try:
-                col = self._wall_mod.extract_dominant_accent(Path(os.path.expanduser(applied)))
-                self._set_accent(col, None)
-            except Exception:
-                pass
+        if self._wall_tile_widgets or self._folder_tile_widgets:
+            self._sync_gallery_active_state(True, folder_name, "")
+        else:
+            self._rebuild_wallpaper_gallery()
         self.lbl_status.set_text(f"dossier actif : {folder_name} (bureau {ws_id})")
-        self._rebuild_wallpaper_gallery()
+        if wcfg.get("auto_adapt", True) and not self.theme_engine.dry_run:
+            p = Path(os.path.expanduser(applied))
+            self._run_bg(
+                lambda: self._extract_accent_cached(p),
+                lambda col: self._set_accent(col, None) if col else None,
+            )
 
     def _rename_open_wall_folder(self) -> None:
         if not self._open_wall_folder or not hasattr(self, "entry_folder_rename"):
@@ -1881,7 +2342,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         )
         if saved.get("per_workspace") and saved.get("active_library") == folder_name and not self.theme_engine.dry_run:
             ws_id = self._get_active_hypr_ws()
-            self._wall_mod.apply_workspace_wallpaper(ws_id, cfg_path=cfg_p, dry_run=False, force=True)
+            self._run_bg(lambda: self._wall_mod.apply_workspace_wallpaper(ws_id, cfg_path=cfg_p, dry_run=False, force=True))
         self._rebuild_wallpaper_gallery()
 
     def _delete_gallery_wallpaper(self, wp: Path) -> None:
@@ -1892,9 +2353,11 @@ class SettingsWindow(BaseMinimalViewerWindow):
     def _adapt_accent_to_wallpaper(self) -> None:
         wcfg = self._wall_mod.load_wallpaper_config()
         if wcfg.get("mode") == "image" and wcfg.get("path"):
-            col = self._wall_mod.extract_dominant_accent(Path(os.path.expanduser(str(wcfg["path"]))))
-            self._set_accent(col, None)
-            self.lbl_status.set_text(f"accent adapté au fond : {col}")
+            p = Path(os.path.expanduser(str(wcfg["path"])))
+            self._run_bg(
+                lambda: self._extract_accent_cached(p),
+                lambda col: (self._set_accent(col, None), self.lbl_status.set_text(f"accent adapté au fond : {col}")),
+            )
         else:
             self.lbl_status.set_text("sélectionne d'abord une image de fond")
 
@@ -1956,16 +2419,21 @@ class SettingsWindow(BaseMinimalViewerWindow):
         if restart_bar:
             self.lbl_status.set_text(f"barre : {cfg.get('style')} / {cfg.get('position')}")
             if not self.theme_engine.dry_run and os.environ.get("WAYLAND_DISPLAY"):
-                shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
-                if shelld_chk.returncode == 0:
-                    subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
-                else:
-                    bar_py = PROJECT_ROOT / "overlay-os" / "bar" / "pk-bar.py"
-                    if bar_py.exists():
-                        subprocess.run(["pkill", "-f", "pk-bar.py"], capture_output=True)
-                        subprocess.Popen([sys.executable, str(bar_py)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                def _reload_bar() -> None:
+                    shelld_chk = subprocess.run(["pgrep", "-x", "pk-shelld"], capture_output=True)
+                    if shelld_chk.returncode == 0:
+                        subprocess.run(["pkill", "-USR1", "-x", "pk-shelld"], capture_output=True)
+                    else:
+                        bar_py = PROJECT_ROOT / "overlay-os" / "bar" / "pk-bar.py"
+                        if bar_py.exists():
+                            subprocess.run(["pkill", "-f", "pk-bar.py"], capture_output=True)
+                            subprocess.Popen([sys.executable, str(bar_py)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+                self._run_bg(_reload_bar)
 
     def _choose_wallpaper_image(self) -> None:
+        from app.pk_vault import ProjectKFilePickerDialog
+
         dlg = ProjectKFilePickerDialog(
             parent_window=self,
             title="project_k // choisir une image",
@@ -1980,11 +2448,14 @@ class SettingsWindow(BaseMinimalViewerWindow):
         if resp == Gtk.ResponseType.ACCEPT and sel:
             try:
                 imported = self._wall_mod.import_wallpaper_to_gallery(Path(sel))
+                self._rebuild_wallpaper_gallery()
                 self._set_wallpaper("image", str(imported))
             except Exception:
                 self._set_wallpaper("image", str(sel))
 
     def _choose_wallpaper_video(self) -> None:
+        from app.pk_vault import ProjectKFilePickerDialog
+
         dlg = ProjectKFilePickerDialog(
             parent_window=self,
             title="project_k // choisir une vidéo ou GIF animé",
@@ -1999,29 +2470,31 @@ class SettingsWindow(BaseMinimalViewerWindow):
         if resp == Gtk.ResponseType.ACCEPT and sel:
             try:
                 imported = self._wall_mod.import_wallpaper_to_gallery(Path(sel))
+                self._rebuild_wallpaper_gallery()
                 self._set_wallpaper("video", str(imported))
             except Exception:
                 self._set_wallpaper("video", str(sel))
 
     def _set_kb(self, layout: str) -> None:
-        if shutil.which("hyprctl"):
-            subprocess.run(["hyprctl", "keyword", "input:kb_layout", layout], capture_output=True)
         self.lbl_status.set_text(f"clavier : {layout.upper()}")
+        if shutil.which("hyprctl"):
+            self._run_bg(lambda: subprocess.run(["hyprctl", "keyword", "input:kb_layout", layout], capture_output=True))
 
     def _toggle_night_light(self, enable: bool) -> None:
-        subprocess.run(["pkill", "-x", "hyprsunset"], capture_output=True)
-        subprocess.run(["pkill", "-x", "wlsunset"], capture_output=True)
-        if not enable:
-            self.lbl_status.set_text("filtre nuit : désactivé")
-            return
-        if shutil.which("hyprsunset"):
-            subprocess.Popen(["hyprsunset", "-t", "4000"])
-            self.lbl_status.set_text("filtre nuit : hyprsunset 4000K")
-        elif shutil.which("wlsunset"):
-            subprocess.Popen(["wlsunset", "-T", "4000", "-t", "3800"])
-            self.lbl_status.set_text("filtre nuit : wlsunset 4000K")
-        else:
-            self.lbl_status.set_text("hyprsunset / wlsunset absent")
+        def _do() -> str:
+            subprocess.run(["pkill", "-x", "hyprsunset"], capture_output=True)
+            subprocess.run(["pkill", "-x", "wlsunset"], capture_output=True)
+            if not enable:
+                return "filtre nuit : désactivé"
+            if shutil.which("hyprsunset"):
+                subprocess.Popen(["hyprsunset", "-t", "4000"])
+                return "filtre nuit : hyprsunset 4000K"
+            if shutil.which("wlsunset"):
+                subprocess.Popen(["wlsunset", "-T", "4000", "-t", "3800"])
+                return "filtre nuit : wlsunset 4000K"
+            return "hyprsunset / wlsunset absent"
+
+        self._run_bg(_do, lambda msg: self.lbl_status.set_text(msg))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
