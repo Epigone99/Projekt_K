@@ -3744,6 +3744,177 @@ Install Reason  : Installed as a dependency for another package
             smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
             self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
 
+    def test_settings_devices_manager_and_contextual_actions(self) -> None:
+        import importlib.util
+        import json
+        from unittest import mock
+
+        from app import pk_devices_manager as pdm
+        from app.theme_engine import ThemeEngine
+
+        # 1. sysfs USB factice (ignore hubs racine et classe 09)
+        fake_sys = self.troot / "sys_usb"
+        (fake_sys / "usb1").mkdir(parents=True)
+        (fake_sys / "usb1" / "bDeviceClass").write_text("09\n", encoding="utf-8")
+        hub = fake_sys / "1-2"
+        hub.mkdir()
+        (hub / "bDeviceClass").write_text("09\n", encoding="utf-8")
+        (hub / "idVendor").write_text("1234\n", encoding="utf-8")
+        (hub / "idProduct").write_text("5678\n", encoding="utf-8")
+        cam = fake_sys / "5-1"
+        (cam / "5-1:1.0").mkdir(parents=True)
+        (cam / "manufacturer").write_text("ShineTech\n", encoding="utf-8")
+        (cam / "product").write_text("HD WebCam\n", encoding="utf-8")
+        (cam / "idVendor").write_text("3277\n", encoding="utf-8")
+        (cam / "idProduct").write_text("0055\n", encoding="utf-8")
+        (cam / "bDeviceClass").write_text("ef\n", encoding="utf-8")
+        (cam / "speed").write_text("480\n", encoding="utf-8")
+        (cam / "authorized").write_text("1\n", encoding="utf-8")
+        (cam / "power").mkdir()
+        (cam / "power" / "control").write_text("auto\n", encoding="utf-8")
+        (cam / "5-1:1.0" / "bInterfaceClass").write_text("0e\n", encoding="utf-8")
+        hid = fake_sys / "3-2"
+        (hid / "3-2:1.0").mkdir(parents=True)
+        (hid / "manufacturer").write_text("NuPhy\n", encoding="utf-8")
+        (hid / "product").write_text("Node 75\n", encoding="utf-8")
+        (hid / "idVendor").write_text("19f5\n", encoding="utf-8")
+        (hid / "idProduct").write_text("1034\n", encoding="utf-8")
+        (hid / "bDeviceClass").write_text("00\n", encoding="utf-8")
+        (hid / "3-2:1.0" / "bInterfaceClass").write_text("03\n", encoding="utf-8")
+
+        usb_devs = pdm.read_sysfs_usb_devices(sysfs_root=fake_sys)
+        self.assertEqual([u["port"] for u in usb_devs], ["3-2", "5-1"])
+        self.assertIn("hid", usb_devs[0]["kinds"])
+        self.assertIn("camera", usb_devs[1]["kinds"])
+        self.assertEqual(usb_devs[1]["speed"], "480 Mbps")
+        self.assertEqual(usb_devs[1]["power_control"], "auto")
+
+        # 2. parse_lsblk_devices (clé USB amovible vs NVMe interne protégé)
+        sample_lsblk = json.dumps(
+            {
+                "blockdevices": [
+                    {
+                        "name": "sda",
+                        "path": "/dev/sda",
+                        "size": 62914560000,
+                        "type": "disk",
+                        "tran": "usb",
+                        "rm": True,
+                        "hotplug": True,
+                        "vendor": "VendorCo",
+                        "model": "Flash",
+                        "children": [
+                            {
+                                "name": "sda1",
+                                "path": "/dev/sda1",
+                                "size": 62912462848,
+                                "type": "part",
+                                "fstype": "vfat",
+                                "label": "PROJECT_K",
+                                "rm": True,
+                                "hotplug": True,
+                                "mountpoint": None,
+                                "mountpoints": [],
+                            },
+                            {
+                                "name": "sda2",
+                                "path": "/dev/sda2",
+                                "size": 1000000000,
+                                "type": "part",
+                                "fstype": "ext4",
+                                "label": "DATA",
+                                "rm": True,
+                                "hotplug": True,
+                                "mountpoint": "/run/media/test/DATA",
+                                "mountpoints": ["/run/media/test/DATA"],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "nvme0n1",
+                        "path": "/dev/nvme0n1",
+                        "size": 512110190592,
+                        "type": "disk",
+                        "tran": "nvme",
+                        "rm": False,
+                        "hotplug": False,
+                        "model": "SAMSUNG NVMe",
+                        "children": [
+                            {"name": "nvme0n1p2", "path": "/dev/nvme0n1p2", "type": "part", "fstype": "ext4", "mountpoint": "/"}
+                        ],
+                    },
+                ]
+            }
+        )
+        usb_st, int_disks = pdm.parse_lsblk_devices(sample_lsblk, usb_sysfs=usb_devs)
+        self.assertEqual(len(usb_st), 2)
+        self.assertEqual(usb_st[0]["actions"], ["mount", "eject"])
+        self.assertEqual(usb_st[1]["actions"], ["open", "unmount", "eject"])
+        self.assertEqual(len(int_disks), 1)
+        self.assertTrue(int_disks[0]["protected"])
+        self.assertEqual(int_disks[0]["actions"], [])
+
+        # 3. Sécurité stricte (refus NVMe, BitLocker, /, ports invalides, HID)
+        self.assertFalse(pdm.mount_usb_partition({"part_path": "/dev/nvme0n1p2"}, dry_run=True)[0])
+        self.assertFalse(pdm.unmount_usb_partition({"part_path": "/dev/nvme0n1p2"}, dry_run=True)[0])
+        self.assertFalse(pdm.eject_usb_disk({"disk_path": "/dev/nvme0n1"}, dry_run=True)[0])
+        self.assertFalse(pdm.toggle_usb_authorized("../etc", False, dry_run=True)[0])
+        self.assertTrue(pdm._is_usb_port_hid("3-2", sysfs_root=fake_sys))
+        self.assertFalse(pdm._is_usb_port_hid("5-1", sysfs_root=fake_sys))
+        with mock.patch.object(pdm, "_is_usb_port_hid", return_value=True):
+            self.assertFalse(pdm.toggle_usb_authorized("3-2", False, dry_run=False)[0])
+            self.assertFalse(pdm.reset_usb_device("3-2", dry_run=False)[0])
+
+        # 4. Actions contextuelles dry-run
+        sample_devs = pdm.list_all_devices(dry_run=True)
+        for cat, act in (
+            ("usb_storage", "eject"),
+            ("usb_storage", "open"),
+            ("camera", "test_camera"),
+            ("camera", "toggle_usb_authorized"),
+            ("audio", "toggle_audio_mute"),
+            ("input", "toggle_usb_power"),
+            ("usb", "reset_usb_device"),
+            ("network", "toggle_net_dev"),
+            ("bluetooth", "toggle_bt_device"),
+        ):
+            ent = next(d for d in sample_devs if d["category"] == cat and act in d["actions"])
+            ok, msg = pdm.run_device_action(ent, act, dry_run=True)
+            self.assertTrue(ok, f"Action {act} on {cat} failed: {msg}")
+        self.assertTrue(pdm.run_device_action(usb_st[0], "mount", dry_run=True)[0])
+        self.assertTrue(pdm.run_device_action(usb_st[1], "unmount", dry_run=True)[0])
+        self.assertTrue(pdm.set_audio_default("sink", "alsa_output.test", dry_run=True)[0])
+
+        # 5. UI SettingsWindow onglet "devices" : largeur <= 780, filtres, navigation, zéro tofu/SMP
+        set_path = REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py"
+        set_spec = importlib.util.spec_from_file_location("pk_settings_dev_test", str(set_path))
+        assert set_spec and set_spec.loader
+        set_mod = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(set_mod)
+        self.assertIn("devices", set_mod.VALID_PAGES)
+
+        te = ThemeEngine(dry_run=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            swin = set_mod.SettingsWindow(theme_engine=te, standalone=False, initial_page="devices")
+            self.addCleanup(swin.destroy)
+            swin.show_all()
+            smw, _snw = swin.get_preferred_width()
+            self.assertLessEqual(smw, 780, f"Settings width {smw} > 780 with devices page")
+            self.assertEqual(swin.stack.get_visible_child_name(), "devices")
+            swin._set_devices_filter("usb_storage")
+            self.assertTrue(all(d["category"] == "usb_storage" for d in swin._filtered_devices()))
+            swin._set_devices_filter("all")
+            swin.entry_dev_search.set_text("PROJECT_K")
+            self.assertEqual([d["name"] for d in swin._filtered_devices()], ["PROJECT_K"])
+            swin._on_device_action_clicked({"name": "Audio"}, "open_sound_settings")
+            self.assertEqual(swin.stack.get_visible_child_name(), "sound")
+
+        tofu_chars = set("\u26d3\u2728\U0001f399\U0001f4bb\U0001f4c1\U0001f4c2\U0001f4cb\U0001f4cc\U0001f507\U0001f50a\U0001f5d1\U0001f6e1📶🖥🖱🌙📡")
+        for fp in (REPO_ROOT / "app" / "pk_devices_manager.py", set_path):
+            txt = fp.read_text(encoding="utf-8")
+            smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
+            self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,11 @@ from app.pk_apps_manager import (  # noqa: E402
     list_installed_apps,
     uninstall_app,
 )
+from app.pk_devices_manager import (  # noqa: E402
+    CATEGORY_LABELS,
+    list_all_devices,
+    run_device_action,
+)
 from app.pk_viewer import BaseMinimalViewerWindow  # noqa: E402
 from app.pk_widgets import CyberSwitch, SegmentedSlider  # noqa: E402
 from app.theme_engine import ACCENT_PRESETS, ThemeEngine, _hex_to_rgb  # noqa: E402
@@ -109,6 +114,7 @@ VALID_PAGES = (
     "keyboard",
     "appearance",
     "apps",
+    "devices",
     "system",
 )
 
@@ -391,6 +397,66 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 border-color: rgba(248, 113, 113, 0.85);
                 color: #ffffff;
             }
+            .pk-dev-usbstorage {
+                background-color: rgba(234, 179, 8, 0.18);
+                border-color: rgba(234, 179, 8, 0.50);
+                color: #fef08a;
+            }
+            .pk-dev-disk {
+                background-color: rgba(148, 163, 184, 0.14);
+                border-color: rgba(148, 163, 184, 0.38);
+                color: #e2e8f0;
+            }
+            .pk-dev-input {
+                background-color: rgba(56, 189, 248, 0.15);
+                border-color: rgba(56, 189, 248, 0.42);
+                color: #bae6fd;
+            }
+            .pk-dev-audio {
+                background-color: rgba(168, 85, 247, 0.16);
+                border-color: rgba(168, 85, 247, 0.45);
+                color: #e9d5ff;
+            }
+            .pk-dev-camera {
+                background-color: rgba(244, 114, 182, 0.16);
+                border-color: rgba(244, 114, 182, 0.45);
+                color: #fbcfe8;
+            }
+            .pk-dev-display {
+                background-color: rgba(96, 165, 250, 0.16);
+                border-color: rgba(96, 165, 250, 0.42);
+                color: #bfdbfe;
+            }
+            .pk-dev-network {
+                background-color: rgba(34, 197, 94, 0.15);
+                border-color: rgba(34, 197, 94, 0.42);
+                color: #bbf7d0;
+            }
+            .pk-dev-bluetooth {
+                background-color: rgba(59, 130, 246, 0.18);
+                border-color: rgba(59, 130, 246, 0.45);
+                color: #dbeafe;
+            }
+            .pk-dev-power {
+                background-color: rgba(251, 146, 60, 0.15);
+                border-color: rgba(251, 146, 60, 0.42);
+                color: #fed7aa;
+            }
+            .pk-dev-usb {
+                background-color: rgba(45, 212, 191, 0.16);
+                border-color: rgba(45, 212, 191, 0.44);
+                color: #99f6e4;
+            }
+            .pk-dev-ok {
+                background-color: rgba(34, 197, 94, 0.15);
+                border-color: rgba(34, 197, 94, 0.42);
+                color: #bbf7d0;
+            }
+            .pk-dev-warn {
+                background-color: rgba(251, 146, 60, 0.18);
+                border-color: rgba(251, 146, 60, 0.48);
+                color: #fed7aa;
+            }
             """
         )
         scr = Gdk.Screen.get_default()
@@ -430,6 +496,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
             ("keyboard", "⌨ Clavier & Racc.", self._build_keyboard_page()),
             ("appearance", "◆ Apparence", self._build_appearance_page()),
             ("apps", "□ Applications", self._build_apps_page()),
+            ("devices", "◉ Périphériques", self._build_devices_page()),
             ("system", "❖ Système & MÀJ", self._build_system_page()),
         ]
         for pid, label, widget in pages:
@@ -474,6 +541,8 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 self._refresh_power_async(force=False)
             elif pid == "apps":
                 self._refresh_apps_async(force=False)
+            elif pid == "devices":
+                self._refresh_devices_async(force=False)
             elif pid == "system":
                 self._refresh_system_async(force=False)
 
@@ -1891,6 +1960,285 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
         self._run_bg(_do, _done)
 
+    # ── 8c. PÉRIPHÉRIQUES & CLÉS USB ────────────────────────────────────
+    def _build_devices_page(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        page.set_border_width(14)
+
+        self._devices_all: List[Dict[str, Any]] = []
+        self._devices_filter: str = "all"
+        self._devices_filter_btns: Dict[str, Gtk.Button] = {}
+        self._devices_loaded: bool = False
+
+        c_dev = self._make_card("PÉRIPHÉRIQUES & CLÉS USB")
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_dev_summary = Gtk.Label(label="Clique sur ↻ ou ouvre l'onglet pour scanner...", xalign=0)
+        self.lbl_dev_summary.set_ellipsize(Pango.EllipsizeMode.END)
+        self.lbl_dev_summary.set_max_width_chars(40)
+        self.lbl_dev_summary.get_style_context().add_class("pk-muted")
+        hdr.pack_start(self.lbl_dev_summary, True, True, 0)
+
+        self.btn_dev_refresh = Gtk.Button(label="↻")
+        self.btn_dev_refresh.set_tooltip_text("Rescanner les périphériques et clés USB")
+        self.btn_dev_refresh.get_style_context().add_class("pk-tag")
+        self.btn_dev_refresh.connect("clicked", lambda *_: self._refresh_devices_async(force=True))
+        hdr.pack_end(self.btn_dev_refresh, False, False, 0)
+        c_dev.pack_start(hdr, False, False, 0)
+
+        self.entry_dev_search = Gtk.Entry()
+        self.entry_dev_search.set_placeholder_text("Filtrer par nom, clé USB, port ou type...")
+        self.entry_dev_search.set_width_chars(24)
+        self.entry_dev_search.connect(
+            "changed",
+            lambda *_: self._debounce("dev_search", 120, self._render_devices_list),
+        )
+        c_dev.pack_start(self.entry_dev_search, False, False, 0)
+
+        fb = Gtk.FlowBox()
+        fb.set_selection_mode(Gtk.SelectionMode.NONE)
+        fb.set_homogeneous(False)
+        fb.set_column_spacing(5)
+        fb.set_row_spacing(5)
+        fb.set_max_children_per_line(8)
+        fb.set_min_children_per_line(2)
+        filters = [
+            ("all", "TOUT"),
+            ("usb_storage", "CLÉS USB"),
+            ("disk", "DISQUES"),
+            ("input", "ENTRÉES"),
+            ("audio", "AUDIO"),
+            ("camera", "CAMÉRA"),
+            ("net_bt", "RÉSEAU & BT"),
+            ("other", "USB / AUTRES"),
+        ]
+        for fid, flbl in filters:
+            bf = Gtk.Button(label=flbl)
+            bf.get_style_context().add_class("pk-tag-active" if fid == "all" else "pk-tag")
+            bf.connect("clicked", lambda *_, f=fid: self._set_devices_filter(f))
+            self._devices_filter_btns[fid] = bf
+            fb.add(bf)
+        c_dev.pack_start(fb, False, False, 0)
+
+        self.lbl_dev_breakdown = Gtk.Label(label="", xalign=0)
+        self.lbl_dev_breakdown.set_line_wrap(True)
+        self.lbl_dev_breakdown.set_max_width_chars(52)
+        self.lbl_dev_breakdown.get_style_context().add_class("pk-muted")
+        c_dev.pack_start(self.lbl_dev_breakdown, False, False, 0)
+
+        self.devices_list_box = Gtk.ListBox()
+        self.devices_list_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        c_dev.pack_start(self.devices_list_box, True, True, 0)
+
+        page.pack_start(c_dev, True, True, 0)
+
+        if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+            self._devices_all = list_all_devices(dry_run=True)
+            self._devices_loaded = True
+            self._render_devices_list()
+
+        return page
+
+    def _set_devices_filter(self, fid: str) -> None:
+        self._devices_filter = fid
+        for k, b in self._devices_filter_btns.items():
+            ctx = b.get_style_context()
+            ctx.remove_class("pk-tag-active")
+            ctx.remove_class("pk-tag")
+            ctx.add_class("pk-tag-active" if k == fid else "pk-tag")
+        self._render_devices_list()
+
+    def _refresh_devices_async(self, force: bool = True) -> None:
+        if not self._should_refresh("devices", force=force, min_interval_s=4.0) and self._devices_loaded:
+            return
+        self.lbl_dev_summary.set_text("Analyse des périphériques...")
+
+        def _scan() -> List[Dict[str, Any]]:
+            return list_all_devices(
+                dry_run=(self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1")
+            )
+
+        def _done(items: List[Dict[str, Any]]) -> None:
+            self._devices_all = items
+            self._devices_loaded = True
+            self._render_devices_list()
+
+        self._run_bg(_scan, _done)
+
+    def _filtered_devices(self) -> List[Dict[str, Any]]:
+        q = self.entry_dev_search.get_text().strip().lower() if hasattr(self, "entry_dev_search") else ""
+        flt = self._devices_filter
+        out: List[Dict[str, Any]] = []
+        for d in self._devices_all:
+            cat = str(d.get("category", ""))
+            if flt == "net_bt" and cat not in ("network", "bluetooth"):
+                continue
+            elif flt == "other" and cat not in ("usb", "display", "power"):
+                continue
+            elif flt in ("usb_storage", "disk", "input", "audio", "camera") and cat != flt:
+                continue
+            if q:
+                hay = f"{d.get('name', '')} {d.get('status', '')} {d.get('detail', '')} {CATEGORY_LABELS.get(cat, cat)}".lower()
+                if q not in hay:
+                    continue
+            out.append(d)
+        return out
+
+    def _device_action_label(self, entry: Dict[str, Any], action: str) -> str:
+        if action == "toggle_usb_power":
+            return "Éco USB : AUTO" if entry.get("power_control") == "auto" else "Éco USB : ON"
+        if action == "toggle_usb_authorized":
+            return "Couper matériellement" if entry.get("authorized", True) else "Réactiver caméra"
+        if action == "toggle_audio_mute":
+            return "Réactiver" if entry.get("muted") else "Muet"
+        if action == "toggle_net_dev":
+            return "Déconnecter" if entry.get("connected") else "Connecter"
+        if action == "toggle_bt_device":
+            return "Déconnecter" if entry.get("connected") else "Connecter"
+        return {
+            "mount": "Monter",
+            "open": "Ouvrir",
+            "unmount": "Démonter",
+            "eject": "Éjecter",
+            "reset_usb_device": "Réinitialiser",
+            "test_camera": "Tester",
+            "set_audio_default": "Par défaut",
+            "open_mouse_settings": "Réglages souris",
+            "open_keyboard_settings": "Réglages clavier",
+            "open_sound_settings": "Réglages son",
+            "open_displays_settings": "Réglages écrans",
+            "open_network_settings": "Réglages réseau",
+            "open_bt_settings": "Réglages BT",
+            "open_power_settings": "Réglages énergie",
+        }.get(action, action)
+
+    def _render_devices_list(self) -> None:
+        if not hasattr(self, "devices_list_box"):
+            return
+        for ch in list(self.devices_list_box.get_children()):
+            self.devices_list_box.remove(ch)
+
+        counts: Dict[str, int] = {}
+        for d in self._devices_all:
+            c = str(d.get("category", "usb"))
+            counts[c] = counts.get(c, 0) + 1
+        parts = [f"{CATEGORY_LABELS.get(k, k.upper())} : {v}" for k, v in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        self.lbl_dev_breakdown.set_text("  ·  ".join(parts) if parts else "")
+
+        filtered = self._filtered_devices()
+        total = len(self._devices_all)
+        self.lbl_dev_summary.set_text(f"{len(filtered)} / {total} périphérique(s)")
+
+        if not filtered:
+            empty = Gtk.Label(label="Aucun périphérique ne correspond à ce filtre.", xalign=0.5)
+            empty.get_style_context().add_class("pk-muted")
+            empty.set_margin_top(12)
+            empty.set_margin_bottom(12)
+            row = Gtk.ListBoxRow()
+            row.add(empty)
+            self.devices_list_box.add(row)
+        else:
+            for entry in filtered:
+                self.devices_list_box.add(self._make_device_row(entry))
+
+        self.devices_list_box.show_all()
+
+    def _make_device_row(self, entry: Dict[str, Any]) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.get_style_context().add_class("pk-app-row")
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lbl_name = Gtk.Label(xalign=0)
+        lbl_name.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_name.set_max_width_chars(26)
+        lbl_name.set_markup(f"<b>{GLib.markup_escape_text(str(entry.get('name', '?')))}</b>")
+        top.pack_start(lbl_name, False, False, 0)
+
+        cat = str(entry.get("category", "usb"))
+        lbl_cat = Gtk.Label(label=CATEGORY_LABELS.get(cat, cat.upper()))
+        cctx = lbl_cat.get_style_context()
+        cctx.add_class("pk-src-badge")
+        cctx.add_class(f"pk-dev-{cat.replace('_', '')}")
+        top.pack_start(lbl_cat, False, False, 0)
+
+        st_txt = str(entry.get("status", ""))
+        if st_txt:
+            lbl_st = Gtk.Label(label=st_txt)
+            sctx = lbl_st.get_style_context()
+            sctx.add_class("pk-src-badge")
+            tone = str(entry.get("status_tone", "neutral"))
+            if tone == "ok":
+                sctx.add_class("pk-dev-ok")
+            elif tone == "warn":
+                sctx.add_class("pk-dev-warn")
+            top.pack_end(lbl_st, False, False, 0)
+
+        card.pack_start(top, False, False, 0)
+
+        detail = str(entry.get("detail") or "")
+        if detail:
+            lbl_det = Gtk.Label(label=detail, xalign=0)
+            lbl_det.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl_det.set_max_width_chars(56)
+            lbl_det.get_style_context().add_class("pk-muted")
+            card.pack_start(lbl_det, False, False, 0)
+
+        actions = list(entry.get("actions") or [])
+        if actions:
+            act_box = Gtk.FlowBox()
+            act_box.set_selection_mode(Gtk.SelectionMode.NONE)
+            act_box.set_homogeneous(False)
+            act_box.set_column_spacing(6)
+            act_box.set_row_spacing(4)
+            act_box.set_max_children_per_line(6)
+            for act in actions:
+                b = Gtk.Button(label=self._device_action_label(entry, act))
+                is_danger = (act == "eject") or (act == "toggle_usb_authorized" and entry.get("authorized", True))
+                b.get_style_context().add_class("pk-btn-danger" if is_danger else "pk-tag")
+                b.connect("clicked", lambda btn, e=entry, a=act: self._on_device_action_clicked(e, a, btn))
+                act_box.add(b)
+            card.pack_start(act_box, False, False, 0)
+
+        row.add(card)
+        return row
+
+    def _on_device_action_clicked(self, entry: Dict[str, Any], action: str, btn: Optional[Gtk.Button] = None) -> None:
+        nav_map = {
+            "open_mouse_settings": "mouse",
+            "open_keyboard_settings": "keyboard",
+            "open_sound_settings": "sound",
+            "open_displays_settings": "displays",
+            "open_network_settings": "network",
+            "open_bt_settings": "bluetooth",
+            "open_power_settings": "power",
+        }
+        if action in nav_map:
+            self._select_page(nav_map[action])
+            return
+
+        if btn is not None:
+            btn.set_sensitive(False)
+            btn.set_label("...")
+        name = str(entry.get("name", ""))
+        self.lbl_status.set_text(f"{action} : {name}...")
+        dry = self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1"
+
+        def _do() -> Tuple[bool, str]:
+            return run_device_action(entry, action, dry_run=dry)
+
+        def _done(res: Tuple[bool, str]) -> None:
+            _ok, msg = res
+            self.lbl_status.set_text(msg)
+            if action != "open" and action != "test_camera":
+                self._refresh_devices_async(force=True)
+            elif btn is not None:
+                btn.set_sensitive(True)
+                btn.set_label(self._device_action_label(entry, action))
+
+        self._run_bg(_do, _done)
+
     # ── 9. SYSTÈME & MISES À JOUR (séparé de Apparence) ─────────────────
     def _build_system_page(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -3028,7 +3376,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Project_K — Paramètres OS")
-    parser.add_argument("--page", type=str, default="appearance", help="Onglet initial (network|bluetooth|displays|sound|power|mouse|keyboard|appearance|apps|system)")
+    parser.add_argument("--page", type=str, default="appearance", help="Onglet initial (network|bluetooth|displays|sound|power|mouse|keyboard|appearance|apps|devices|system)")
     parser.add_argument("--self-test", "--check", dest="self_test", action="store_true")
     args = parser.parse_args(argv)
     if args.self_test:
