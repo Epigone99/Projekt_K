@@ -1375,8 +1375,27 @@ class RetractableTopBar(Gtk.Window):
         btn_3d = Gtk.Button(label="◈ 3D")
         btn_3d.get_style_context().add_class("pk-bar-pill-btn")
         btn_3d.set_valign(Gtk.Align.CENTER)
-        btn_3d.set_tooltip_text("Ouvrir le Second Cerveau 3D (Super+Shift+3)")
-        btn_3d.connect("clicked", lambda *_: subprocess.Popen([pkctl_bin, "spatial3d"]))
+        btn_3d.set_tooltip_text("Mode 3D : Cerveau Virtuel · Map Réseau 3D")
+
+        def _open_3d_menu(btn: Gtk.Button) -> None:
+            menu = Gtk.Menu()
+            menu.get_style_context().add_class("pk-bar-menu")
+            mi_brain = Gtk.MenuItem(label="◈ Cerveau Virtuel 3D")
+            mi_brain.connect("activate", lambda *_: subprocess.Popen([pkctl_bin, "spatial3d"]))
+            mi_net = Gtk.MenuItem(label="◉ Map Réseau 3D")
+            mi_net.connect("activate", lambda *_: subprocess.Popen([pkctl_bin, "netmap3d"]))
+            menu.append(mi_brain)
+            menu.append(mi_net)
+            menu.show_all()
+            is_bot = str(self._cfg.get("position") or "top") == "bottom"
+            menu.popup_at_widget(
+                btn,
+                Gdk.Gravity.NORTH_WEST if is_bot else Gdk.Gravity.SOUTH_WEST,
+                Gdk.Gravity.SOUTH_WEST if is_bot else Gdk.Gravity.NORTH_WEST,
+                None,
+            )
+
+        btn_3d.connect("clicked", _open_3d_menu)
         left_box.pack_start(btn_3d, False, False, 0)
 
         # Mini gestionnaire des fenêtres du bureau actif (juste à gauche de l'horloge)

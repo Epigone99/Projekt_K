@@ -79,6 +79,7 @@ static int is_ignored_overlay_json(const char *json) {
         "PROJECT_K // NOTIFY",
         "PROJECT_K // SWITCH",
         "PROJECT_K // SPATIAL 3D",
+        "PROJECT_K // NETMAP 3D",
         NULL
     };
     for (int i = 0; ignored[i] != NULL; i++) {

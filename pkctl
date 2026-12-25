@@ -299,6 +299,10 @@ def cmd_spatial3d(args: argparse.Namespace) -> int:
     return _launch_module(PROJECT_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py", args, "Second Cerveau 3D Project_K")
 
 
+def cmd_netmap3d(args: argparse.Namespace) -> int:
+    return _launch_module(PROJECT_ROOT / "overlay-os" / "spatial" / "pk-netmap3d.py", args, "Map Réseau 3D Project_K")
+
+
 def cmd_power(args: argparse.Namespace) -> int:
     return _launch_module(PROJECT_ROOT / "overlay-os" / "power" / "pk-power.py", args, "Menu Alimentation Project_K")
 
@@ -1268,6 +1272,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sp3d = sub.add_parser("spatial3d", aliases=["3d"], parents=[json_parent], help="Lancer le Second Cerveau 3D Project_K")
     _add_launch_flags(p_sp3d)
 
+    # netmap3d
+    p_nm3d = sub.add_parser("netmap3d", aliases=["netmap"], parents=[json_parent], help="Lancer la Map Réseau 3D Project_K")
+    _add_launch_flags(p_nm3d)
+
     # power
     p_pwr = sub.add_parser("power", parents=[json_parent], help="Lancer le menu alimentation")
     _add_launch_flags(p_pwr)
@@ -1464,6 +1472,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "audio": cmd_audio,
             "spatial3d": cmd_spatial3d,
             "3d": cmd_spatial3d,
+            "netmap3d": cmd_netmap3d,
+            "netmap": cmd_netmap3d,
             "power": cmd_power,
             "welcome": cmd_welcome,
             "settings": cmd_settings,

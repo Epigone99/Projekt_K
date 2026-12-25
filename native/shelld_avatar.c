@@ -422,6 +422,10 @@ static void on_menu_3d(GtkMenuItem *it, gpointer data) {
     (void)it; (void)data;
     shelld_spawn_pkctl("spatial3d");
 }
+static void on_menu_netmap3d(GtkMenuItem *it, gpointer data) {
+    (void)it; (void)data;
+    shelld_spawn_pkctl("netmap3d");
+}
 static void on_menu_reset(GtkMenuItem *it, gpointer data) { (void)it; (void)data; reset_avatar_position(); }
 static void on_menu_hide(GtkMenuItem *it, gpointer data) { (void)it; (void)data; shelld_avatar_set_masked(TRUE); }
 
@@ -446,16 +450,19 @@ static gboolean on_press(GtkWidget *w, GdkEventButton *ev, gpointer data) {
         GtkWidget *m1 = gtk_menu_item_new_with_label("◎ Commande vocale");
         GtkWidget *m2 = gtk_menu_item_new_with_label("⚡ Ouvrir Agent IA");
         GtkWidget *m3 = gtk_menu_item_new_with_label("◈ Second Cerveau 3D");
+        GtkWidget *m3b = gtk_menu_item_new_with_label("◉ Map Réseau 3D");
         GtkWidget *m4 = gtk_menu_item_new_with_label("↺ Réinitialiser la position");
         GtkWidget *m5 = gtk_menu_item_new_with_label("× Masquer l'avatar");
         g_signal_connect(m1, "activate", G_CALLBACK(on_menu_voice), NULL);
         g_signal_connect(m2, "activate", G_CALLBACK(on_menu_open), NULL);
         g_signal_connect(m3, "activate", G_CALLBACK(on_menu_3d), NULL);
+        g_signal_connect(m3b, "activate", G_CALLBACK(on_menu_netmap3d), NULL);
         g_signal_connect(m4, "activate", G_CALLBACK(on_menu_reset), NULL);
         g_signal_connect(m5, "activate", G_CALLBACK(on_menu_hide), NULL);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), m1);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), m2);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), m3);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), m3b);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), m4);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), m5);
         gtk_widget_show_all(menu);

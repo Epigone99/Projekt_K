@@ -274,6 +274,12 @@ hl.window_rule({
     border_size = 0, opacity = "1.00 1.00",
     no_shadow = true, no_blur = true, no_anim = true,
 })
+hl.window_rule({
+    name  = "pk-netmap3d",
+    match = { title = "^(PROJECT_K // NETMAP 3D)$" },
+    border_size = 0, opacity = "1.00 1.00",
+    no_shadow = true, no_blur = true, no_anim = true,
+})
 hl.layer_rule({
     name  = "pk-wofi-layer",
     match = { namespace = "wofi" },

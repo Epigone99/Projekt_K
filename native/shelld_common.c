@@ -173,6 +173,7 @@ const char *shelld_subcmd_relpath(const char *subcmd) {
     if (strcmp(subcmd, "net") == 0)       return "overlay-os/net/pk-net.py";
     if (strcmp(subcmd, "power") == 0)     return "overlay-os/power/pk-power.py";
     if (strcmp(subcmd, "spatial3d") == 0) return "overlay-os/spatial/pk-spatial3d.py";
+    if (strcmp(subcmd, "netmap3d") == 0)  return "overlay-os/spatial/pk-netmap3d.py";
     if (strcmp(subcmd, "app") == 0)       return "app/main.py";
     if (strcmp(subcmd, "store") == 0)     return "app/pk_store.py";
     if (strcmp(subcmd, "agent") == 0)     return "app/pk_agent.py";
@@ -1037,6 +1038,7 @@ int shelld_common_self_test(void) {
     const char *p_net = shelld_subcmd_relpath("net");
     const char *p_pwr = shelld_subcmd_relpath("power");
     const char *p_s3d = shelld_subcmd_relpath("spatial3d");
+    const char *p_nm3 = shelld_subcmd_relpath("netmap3d");
     if (!p_set || strcmp(p_set, "overlay-os/settings/pk-settings.py") != 0 ||
         !p_aud || strcmp(p_aud, "overlay-os/audio/pk-audio.py") != 0 ||
         !p_clk || strcmp(p_clk, "app/pk_clock.py") != 0 ||
@@ -1044,6 +1046,7 @@ int shelld_common_self_test(void) {
         !p_net || strcmp(p_net, "overlay-os/net/pk-net.py") != 0 ||
         !p_pwr || strcmp(p_pwr, "overlay-os/power/pk-power.py") != 0 ||
         !p_s3d || strcmp(p_s3d, "overlay-os/spatial/pk-spatial3d.py") != 0 ||
+        !p_nm3 || strcmp(p_nm3, "overlay-os/spatial/pk-netmap3d.py") != 0 ||
         shelld_subcmd_relpath("inexistant") != NULL) return 7;
     return 0;
 }

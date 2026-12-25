@@ -4283,6 +4283,77 @@ Install Reason  : Installed as a dependency for another package
             self.assertIn(needle, uc_txt, f"Missing Zen CSS guard: {needle}")
         self.assertNotIn("rgba(0, 0, 0, 0.65)", uc_txt)
 
+    def test_netmap3d_topology_layouts_render_and_3d_mode_chooser(self) -> None:
+        import cairo
+        import importlib.util
+
+        nm_path = REPO_ROOT / "overlay-os" / "spatial" / "pk-netmap3d.py"
+        self.assertTrue(nm_path.is_file())
+        spec = importlib.util.spec_from_file_location("pk_netmap3d_t", str(nm_path))
+        assert spec and spec.loader
+        nm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nm)
+
+        self.assertEqual(nm.lookup_oui_vendor("d4:5d:64:00:00:01"), "ASUS")
+        self.assertEqual(nm.lookup_oui_vendor("02:00:00:00:00:01"), "Constructeur inconnu")
+
+        g = nm.NetworkTopologyScanner().scan(dry_run=True)
+        kinds = {str(n.get("kind")) for n in g["nodes"]}
+        for expected_k in ("host", "gateway", "wan", "lan", "connection"):
+            self.assertIn(expected_k, kinds, f"Missing node kind: {expected_k}")
+        node_ids = {str(n["id"]) for n in g["nodes"]}
+        for e in g["edges"]:
+            self.assertIn(str(e["src"]), node_ids)
+            self.assertIn(str(e["dst"]), node_ids)
+
+        layouts = nm.compute_network_layouts(g)
+        self.assertEqual(set(layouts["topology"].keys()), node_ids)
+        self.assertEqual(set(layouts["radar"].keys()), node_ids)
+        proj = nm.project_point_3d((0.0, 0.25, 0.0), (0.0, 0.5, 0.0), 0.4, 0.4, 9.8, 960.0, 540.0)
+        self.assertIsNotNone(proj)
+
+        te = ThemeEngine(dry_run=True)
+        win = nm.NetMap3DWindow(theme_engine=te, standalone=False, dry_run=True)
+        self.addCleanup(win.destroy)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = 0, 0, 960, 540
+        win.set_default_size(960, 540)
+        win.show_all()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        win.canvas.size_allocate(rect)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 960, 540)
+        cr = cairo.Context(surf)
+        win._on_draw(win.canvas, cr)
+        self.assertTrue(any(bytes(surf.get_data())), "NetMap3D rendered empty frame")
+
+        win.select_node("gateway")
+        self.assertTrue(win._inspector_box.get_visible())
+        self.assertEqual(win._insp_fields["vendor"].get_text(), "Sagemcom / Box")
+        win.set_view_mode("radar")
+        self.assertEqual(win.view_mode, "radar")
+
+        # Vérifie le câblage du sélecteur `◈ 3D` (Cerveau Virtuel + Map Réseau 3D)
+        scommon = (REPO_ROOT / "native" / "shelld_common.c").read_text(encoding="utf-8")
+        sbar = (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8")
+        savatar = (REPO_ROOT / "native" / "shelld_avatar.c").read_text(encoding="utf-8")
+        sfx = (REPO_ROOT / "native" / "shelld_fx.c").read_text(encoding="utf-8")
+        pbar = (REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py").read_text(encoding="utf-8")
+        pspatial = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
+        pkctl_txt = (REPO_ROOT / "pkctl").read_text(encoding="utf-8")
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+
+        self.assertIn("pk-netmap3d.py", scommon)
+        self.assertIn("on_menu_3d_brain", sbar)
+        self.assertIn("on_menu_3d_netmap", sbar)
+        self.assertIn("Map Réseau 3D", sbar)
+        self.assertIn("Map Réseau 3D", savatar)
+        self.assertIn("PROJECT_K // NETMAP 3D", sfx)
+        self.assertIn("netmap3d", pbar)
+        self.assertIn("netmap3d", pspatial)
+        self.assertIn('"netmap3d": cmd_netmap3d', pkctl_txt)
+        self.assertIn('name  = "pk-netmap3d"', lua_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

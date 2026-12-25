@@ -1740,6 +1740,23 @@ class SpatialRoomWindow(Gtk.Window):
         btn_close.connect("clicked", lambda *_: self.destroy())
         bar.pack_end(btn_close, False, False, 0)
 
+        btn_netmap = Gtk.Button(label="◉ Réseau 3D")
+        btn_netmap.get_style_context().add_class("sb-pill")
+        btn_netmap.set_can_focus(False)
+        btn_netmap.set_tooltip_text("Basculer vers la Map Réseau 3D")
+        def _open_netmap(_b: Gtk.Button) -> None:
+            pkctl_p = PROJECT_ROOT / "pkctl"
+            try:
+                if pkctl_p.is_file() and os.access(pkctl_p, os.X_OK):
+                    subprocess.Popen([str(pkctl_p), "netmap3d"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                else:
+                    subprocess.Popen([sys.executable, str(PROJECT_ROOT / "overlay-os" / "spatial" / "pk-netmap3d.py")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            except Exception:
+                pass
+            self.destroy()
+        btn_netmap.connect("clicked", _open_netmap)
+        bar.pack_end(btn_netmap, False, False, 0)
+
         self._btn_lock = Gtk.Button(label="Verrouiller" if self.locked else "Orbite")
         self._btn_lock.get_style_context().add_class("sb-pill-active" if self.locked else "sb-pill")
         self._btn_lock.set_can_focus(False)

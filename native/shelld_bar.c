@@ -521,7 +521,7 @@ static void apply_bar_css(void) {
     int rad = floating ? 10 : MAX(3, t->border_radius);
     const char *pad_v = floating ? "5px" : "3px";
 
-    char css[4096];
+    char css[6144];
     snprintf(css, sizeof(css),
         "window.pk-bar-win { background-color: transparent; background-image: none; border: none; box-shadow: none; }\n"
         ".pk-bar-root { background-color: transparent; background-image: none; font-family: \"JetBrains Mono\", \"Fira Code\", \"Monospace\", monospace; font-size: 11px; padding: %s 10px; }\n"
@@ -543,7 +543,10 @@ static void apply_bar_css(void) {
         "button.pk-task-active { background-color: rgba(%d, %d, %d, 0.18); border-color: %s; color: %s; font-weight: bold; }\n"
         "button.pk-task-minimized { background-color: rgba(%d, %d, %d, 0.38); border-color: rgba(%d, %d, %d, 0.10); color: %s; font-style: italic; }\n"
         "button.pk-bar-notif-unread { border-color: %s; background-color: rgba(%d, %d, %d, 0.16); color: %s; }\n"
-        "button.pk-bar-notif-dnd { border-color: rgba(%d, %d, %d, 0.16); color: %s; }\n",
+        "button.pk-bar-notif-dnd { border-color: rgba(%d, %d, %d, 0.16); color: %s; }\n"
+        "menu.pk-bar-menu { background-image: none; background-color: rgba(%d, %d, %d, 0.96); border: 1px solid rgba(%d, %d, %d, 0.34); border-radius: %dpx; padding: 4px; color: %s; font-family: \"JetBrains Mono\", monospace; font-size: 11px; }\n"
+        "menu.pk-bar-menu menuitem { background-image: none; background-color: transparent; color: %s; border-radius: %dpx; padding: 5px 10px; }\n"
+        "menu.pk-bar-menu menuitem:hover { background-color: rgba(%d, %d, %d, 0.22); color: %s; }\n",
         pad_v,
         t->panel_r, t->panel_g, t->panel_b, t->ac_r, t->ac_g, t->ac_b, rad,
         t->muted, MAX(2, rad - 1),
@@ -562,7 +565,10 @@ static void apply_bar_css(void) {
         t->ac_r, t->ac_g, t->ac_b, t->accent, t->fg,
         t->panel_r, t->panel_g, t->panel_b, t->ac_r, t->ac_g, t->ac_b, t->muted,
         t->accent, t->ac_r, t->ac_g, t->ac_b, t->accent,
-        t->ac_r, t->ac_g, t->ac_b, t->muted
+        t->ac_r, t->ac_g, t->ac_b, t->muted,
+        t->panel_r, t->panel_g, t->panel_b, t->ac_r, t->ac_g, t->ac_b, rad + 2, t->fg,
+        t->fg, MAX(2, rad - 1),
+        t->ac_r, t->ac_g, t->ac_b, t->accent
     );
     gtk_css_provider_load_from_data(g_css, css, -1, NULL);
 }
@@ -1143,7 +1149,32 @@ static void spawn_pkctl_cmd(const char *subcmd) {
     shelld_spawn_pkctl(subcmd);
 }
 
-static void on_click_3d(GtkButton *b, gpointer d) { (void)b; (void)d; spawn_pkctl_cmd("spatial3d"); }
+static GtkWidget *g_menu_3d = NULL;
+static void on_menu_3d_brain(GtkMenuItem *it, gpointer d) { (void)it; (void)d; spawn_pkctl_cmd("spatial3d"); }
+static void on_menu_3d_netmap(GtkMenuItem *it, gpointer d) { (void)it; (void)d; spawn_pkctl_cmd("netmap3d"); }
+static void on_click_3d(GtkButton *b, gpointer d) {
+    (void)d;
+    if (!g_menu_3d) {
+        g_menu_3d = gtk_menu_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(g_menu_3d), "pk-bar-menu");
+        GtkWidget *mi_brain = gtk_menu_item_new_with_label("◈ Cerveau Virtuel 3D");
+        GtkWidget *mi_net = gtk_menu_item_new_with_label("◉ Map Réseau 3D");
+        g_signal_connect(mi_brain, "activate", G_CALLBACK(on_menu_3d_brain), NULL);
+        g_signal_connect(mi_net, "activate", G_CALLBACK(on_menu_3d_netmap), NULL);
+        gtk_menu_shell_append(GTK_MENU_SHELL(g_menu_3d), mi_brain);
+        gtk_menu_shell_append(GTK_MENU_SHELL(g_menu_3d), mi_net);
+        gtk_menu_attach_to_widget(GTK_MENU(g_menu_3d), GTK_WIDGET(b), NULL);
+        gtk_widget_show_all(g_menu_3d);
+    }
+    int is_bot = (strcmp(shelld_bar_cfg_get()->position, "bottom") == 0);
+    gtk_menu_popup_at_widget(
+        GTK_MENU(g_menu_3d),
+        GTK_WIDGET(b),
+        is_bot ? GDK_GRAVITY_NORTH_WEST : GDK_GRAVITY_SOUTH_WEST,
+        is_bot ? GDK_GRAVITY_SOUTH_WEST : GDK_GRAVITY_NORTH_WEST,
+        NULL
+    );
+}
 static void on_click_clock(GtkButton *b, gpointer d) { (void)b; (void)d; spawn_pkctl_cmd("clock"); }
 static void on_click_ram(GtkButton *b, gpointer d) { (void)b; (void)d; spawn_pkctl_cmd("perf"); }
 static void on_click_net(GtkButton *b, gpointer d) { (void)b; (void)d; spawn_pkctl_cmd("net"); }
@@ -1270,7 +1301,7 @@ int shelld_bar_init(void) {
     gtk_widget_set_can_focus(btn_3d, FALSE);
     gtk_style_context_add_class(gtk_widget_get_style_context(btn_3d), "pk-bar-pill-btn");
     gtk_widget_set_valign(btn_3d, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(btn_3d, "Ouvrir le Second Cerveau 3D (Super+Shift+3)");
+    gtk_widget_set_tooltip_text(btn_3d, "Mode 3D : Cerveau Virtuel · Map Réseau 3D");
     g_signal_connect(btn_3d, "clicked", G_CALLBACK(on_click_3d), NULL);
     gtk_box_pack_start(GTK_BOX(left), btn_3d, FALSE, FALSE, 0);
 
