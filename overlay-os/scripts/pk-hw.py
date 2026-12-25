@@ -493,7 +493,17 @@ def _notify_osd(title: str, body: str) -> None:
         return
     try:
         from app.pk_sysutils import _pk_notify_rpc
-        _pk_notify_rpc({"action": "notify", "summary": title, "body": body, "app": "Project_K HW", "timeout": 1600, "replaces_id": 9001})
+        _pk_notify_rpc(
+            {
+                "action": "notify",
+                "summary": title,
+                "body": body,
+                "app_name": "Project_K HW",
+                "timeout_ms": 1400,
+                "replaces_id": 9001,
+                "transient": True,
+            }
+        )
     except Exception:
         pass
 

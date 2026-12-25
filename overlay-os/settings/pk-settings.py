@@ -170,6 +170,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self._last_refresh_ts: Dict[str, float] = {}
         self._wall_tile_widgets: Dict[str, Tuple[Gtk.Button, Gtk.Overlay, Gtk.Label]] = {}
         self._folder_tile_widgets: Dict[str, Tuple[Gtk.Button, Gtk.Label]] = {}
+        self._wall_drag_scroll_id: int = 0
         self.connect("destroy", self._on_destroy_cleanup)
 
         self._inject_settings_css()
@@ -179,6 +180,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         self._destroyed = True
         self._thumb_gen += 1
         self._drawer_thumb_gen += 1
+        self._stop_wall_drag_autoscroll()
         for tid in list(self._debounce_ids.values()):
             try:
                 GLib.source_remove(tid)
@@ -325,6 +327,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.add(self.stack)
+        self.main_scroll = scroll
         main.pack_start(scroll, True, True, 0)
 
         self._nav_btns: Dict[str, Gtk.Button] = {}
@@ -1892,6 +1895,63 @@ class SettingsWindow(BaseMinimalViewerWindow):
             return raw[len("pk-wall:"):].strip()
         return ""
 
+    @staticmethod
+    def compute_drag_autoscroll_delta(
+        rel_y: float,
+        view_h: float,
+        margin: float = 68.0,
+        max_step: float = 22.0,
+    ) -> float:
+        """Calcule le décalage vertical d'auto-scroll pendant un drag de fond d'écran."""
+        if view_h <= 0.0 or margin <= 0.0:
+            return 0.0
+        if 0.0 <= rel_y < margin:
+            ratio = (margin - rel_y) / margin
+            return -(5.0 + (max_step - 5.0) * max(0.0, min(1.0, ratio)))
+        if (view_h - margin) < rel_y <= view_h:
+            ratio = (rel_y - (view_h - margin)) / margin
+            return 5.0 + (max_step - 5.0) * max(0.0, min(1.0, ratio))
+        return 0.0
+
+    def _start_wall_drag_autoscroll(self) -> None:
+        if self._wall_drag_scroll_id or self._destroyed:
+            return
+        self._wall_drag_scroll_id = GLib.timeout_add(24, self._tick_wall_drag_autoscroll)
+
+    def _stop_wall_drag_autoscroll(self) -> None:
+        tid = getattr(self, "_wall_drag_scroll_id", 0)
+        if tid:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            self._wall_drag_scroll_id = 0
+
+    def _tick_wall_drag_autoscroll(self) -> bool:
+        if self._destroyed or not hasattr(self, "main_scroll"):
+            self._wall_drag_scroll_id = 0
+            return False
+        sc = self.main_scroll
+        gdk_win = sc.get_window()
+        disp = sc.get_display()
+        if gdk_win is None or disp is None:
+            return True
+        seat = disp.get_default_seat()
+        dev = seat.get_pointer() if seat is not None else None
+        if dev is None:
+            return True
+        _ok, _px, py, _mask = gdk_win.get_device_position(dev)
+        view_h = float(sc.get_allocated_height())
+        delta = self.compute_drag_autoscroll_delta(float(py), view_h)
+        if abs(delta) > 0.1:
+            vadj = sc.get_vadjustment()
+            if vadj is not None:
+                upper = max(vadj.get_lower(), vadj.get_upper() - vadj.get_page_size())
+                nxt = max(vadj.get_lower(), min(upper, vadj.get_value() + delta))
+                if abs(nxt - vadj.get_value()) > 0.1:
+                    vadj.set_value(nxt)
+        return True
+
     def _wire_wall_drop_highlight(self, widget: Gtk.Widget) -> None:
         def _on_motion(_w: Gtk.Widget, ctx: Any, _x: int, _y: int, ts: int) -> bool:
             widget.get_style_context().add_class("pk-wall-drop-hover")
@@ -2094,6 +2154,7 @@ class SettingsWindow(BaseMinimalViewerWindow):
                 )
 
                 def _on_drag_begin(_w: Gtk.Widget, ctx: Any, dref: List[Any] = drag_ref) -> None:
+                    self._start_wall_drag_autoscroll()
                     pb_icon = dref[0]
                     if pb_icon is not None:
                         try:
@@ -2106,10 +2167,14 @@ class SettingsWindow(BaseMinimalViewerWindow):
                         except Exception:
                             pass
 
+                def _on_drag_end(_w: Gtk.Widget, _ctx: Any) -> None:
+                    self._stop_wall_drag_autoscroll()
+
                 def _on_drag_get(_w: Gtk.Widget, _ctx: Any, sel: Any, _info: int, _ts: int, path_s: str = wp_norm) -> None:
                     sel.set_text(f"pk-wall:{path_s}", -1)
 
                 card_btn.connect("drag-begin", _on_drag_begin)
+                card_btn.connect("drag-end", _on_drag_end)
                 card_btn.connect("drag-data-get", _on_drag_get)
 
                 card_btn.drag_dest_set(

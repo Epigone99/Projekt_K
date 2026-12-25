@@ -3459,11 +3459,14 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             mod.WALL_MOD.save_wallpaper_libraries({"Noir Manga": [str(p1), str(p2)]}, "", False, cfg_path=cfg)
             cat = mod.build_picker_catalog(cfg_path=cfg, gallery_dirs=[gal])
             ids = [c["id"] for c in cat["categories"]]
-            self.assertIn("TOUS", ids)
-            self.assertIn("BIBLIOTHÈQUES", ids)
-            self.assertIn("NOIR MANGA", ids)
-            self.assertIn("THÈMES", ids)
+            self.assertEqual(ids, ["TOUS", "BIBLIOTHÈQUES"])
             self.assertEqual(len(cat["categories"][0]["items"]), 3)
+            self.assertEqual(len(cat["categories"][1]["items"]), 1)
+            self.assertGreaterEqual(mod.THUMB_W, 400)
+            wp_src = wp_py.read_text(encoding="utf-8")
+            self.assertIn("_run_apply_and_close", wp_src)
+            self.assertIn("daemon=False", wp_src)
+            self.assertIn("self.hide()", wp_src)
 
             res = mod.WALL_MOD.activate_wallpaper_folder("Noir Manga", ws_id=2, cfg_path=cfg, dry_run=True, transition="outer", duration_ms=450)
             self.assertEqual(res, str(p2))
@@ -3471,7 +3474,39 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             self.assertTrue(after["per_workspace"])
             self.assertEqual(after["active_library"], "Noir Manga")
 
-        # 3. Intégrations Hyprland, shelld_wall.c, pk-wall.py, pkctl
+        # 2b. Auto-scroll DnD Paramètres
+        s_spec = importlib.util.spec_from_file_location("pk_settings_t", str(REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py"))
+        assert s_spec and s_spec.loader
+        s_mod = importlib.util.module_from_spec(s_spec)
+        s_spec.loader.exec_module(s_mod)
+        self.assertLess(s_mod.SettingsWindow.compute_drag_autoscroll_delta(10.0, 500.0), 0.0)
+        self.assertEqual(s_mod.SettingsWindow.compute_drag_autoscroll_delta(250.0, 500.0), 0.0)
+        self.assertGreater(s_mod.SettingsWindow.compute_drag_autoscroll_delta(490.0, 500.0), 0.0)
+
+        # 2c. Notifications OSD éphémères (replaces_id=9001, transient=True -> 1 active, 0 historique, 0 non-lu)
+        n_spec = importlib.util.spec_from_file_location("pk_notify_osd_t", str(REPO_ROOT / "overlay-os" / "notify" / "pk-notify.py"))
+        assert n_spec and n_spec.loader
+        n_mod = importlib.util.module_from_spec(n_spec)
+        n_spec.loader.exec_module(n_mod)
+        with tempfile.TemporaryDirectory() as td_n:
+            store = n_mod.NotificationStore(state_path=Path(td_n) / "n.json")
+            for pct in range(5):
+                rec, shown = store.push(
+                    summary="VOLUME",
+                    body=f"{pct * 5}%",
+                    app_name="Project_K HW",
+                    timeout_ms=1400,
+                    replaces_id=9001,
+                    transient=True,
+                )
+                self.assertEqual(rec["id"], 9001)
+                self.assertTrue(shown)
+            snap = store.snapshot()
+            self.assertEqual(snap["active_count"], 1)
+            self.assertEqual(snap["history_count"], 0)
+            self.assertEqual(snap["unread_count"], 0)
+
+        # 3. Intégrations Hyprland, shelld_wall.c, shelld_notify.c, pk-hw.py, pk-wall.py, pkctl
         lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
         conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
         self.assertIn("pk-wallpicker", lua_txt)
@@ -3481,9 +3516,24 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         swall_txt = (REPO_ROOT / "native" / "shelld_wall.c").read_text(encoding="utf-8")
         self.assertIn("parse_set_fx_cmd", swall_txt)
         self.assertIn("SET_FX", swall_txt)
+        self.assertIn("on_area_size_allocate", swall_txt)
+        self.assertIn("paint_surface_fit", swall_txt)
+        self.assertIn("aw >= 640", swall_txt)
+        snot_txt = (REPO_ROOT / "native" / "shelld_notify.c").read_text(encoding="utf-8")
+        self.assertIn("is_transient", snot_txt)
+        self.assertIn("replaces_id >= 9000", snot_txt)
+        pkhw_txt = (REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py").read_text(encoding="utf-8")
+        self.assertIn('"transient": True', pkhw_txt)
         pwall_txt = (REPO_ROOT / "overlay-os" / "wallpaper" / "pk-wall.py").read_text(encoding="utf-8")
         self.assertIn("SET_FX", pwall_txt)
         self.assertIn("detect_active_workspace", pwall_txt)
+
+        # 3b. Script installation bare-metal sécurisé (remplace Ubuntu, préserve Windows/EFI)
+        inst_pc_sh = REPO_ROOT / "install" / "usb" / "install-replace-ubuntu.sh"
+        self.assertTrue(inst_pc_sh.is_file())
+        self.assertEqual(subprocess.run(["bash", "-n", str(inst_pc_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", str(inst_pc_sh), "--self-test"], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", "-n", str(REPO_ROOT / "install" / "usb" / "make-live-usb.sh")], capture_output=True, text=True).returncode, 0)
 
         # 4. Écran de verrouillage épuré (aucun texte de coin)
         for lock_f in ("hyprlock.conf", "pk-lock.py"):

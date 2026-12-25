@@ -253,6 +253,7 @@ class NotificationStore:
         timeout_ms: int = -1,
         replaces_id: int = 0,
         actions: Optional[List[str]] = None,
+        transient: bool = False,
     ) -> Tuple[Dict[str, Any], bool]:
         urg = normalize_urgency(urgency)
         t_ms = int(timeout_ms)
@@ -265,49 +266,32 @@ class NotificationStore:
 
         with self._lock:
             rep_id = int(replaces_id or 0)
-            existing = None
+            is_transient = bool(transient) or (rep_id >= 9000)
             if rep_id > 0:
-                for lst in (self._active, self._history):
-                    for item in lst:
-                        if item["id"] == rep_id:
-                            existing = item
-                            break
-                    if existing is not None:
-                        break
-
-            if existing is not None:
-                nid = existing["id"]
-                record = {
-                    "id": nid,
-                    "app_name": clean_app,
-                    "summary": clean_summary,
-                    "body": clean_body,
-                    "urgency": urg,
-                    "timeout_ms": t_ms,
-                    "timestamp": now,
-                    "read": False,
-                    "actions": list(actions or []),
-                }
-                self._history = [x for x in self._history if x["id"] != nid]
-                self._active = [x for x in self._active if x["id"] != nid]
+                nid = rep_id
             else:
                 self._next_id += 1
                 nid = self._next_id
-                record = {
-                    "id": nid,
-                    "app_name": clean_app,
-                    "summary": clean_summary,
-                    "body": clean_body,
-                    "urgency": urg,
-                    "timeout_ms": t_ms,
-                    "timestamp": now,
-                    "read": False,
-                    "actions": list(actions or []),
-                }
 
-            self._history.insert(0, copy.deepcopy(record))
-            if len(self._history) > self.max_history:
-                self._history = self._history[: self.max_history]
+            record = {
+                "id": nid,
+                "app_name": clean_app,
+                "summary": clean_summary,
+                "body": clean_body,
+                "urgency": urg,
+                "timeout_ms": t_ms,
+                "timestamp": now,
+                "read": False,
+                "actions": list(actions or []),
+            }
+            if not is_transient:
+                self._history = [x for x in self._history if x["id"] != nid]
+            self._active = [x for x in self._active if x["id"] != nid]
+
+            if not is_transient:
+                self._history.insert(0, copy.deepcopy(record))
+                if len(self._history) > self.max_history:
+                    self._history = self._history[: self.max_history]
 
             show_banner = (not self._dnd) or (urg == "critical")
             if show_banner:
@@ -315,7 +299,8 @@ class NotificationStore:
                 if len(self._active) > self.max_visible:
                     self._active = self._active[: self.max_visible]
 
-            self._save_locked()
+            if not is_transient:
+                self._save_locked()
             return copy.deepcopy(record), show_banner
 
     def dismiss(self, nid: int) -> bool:
@@ -429,14 +414,16 @@ def handle_notify_rpc(
         return store.status()
 
     if action == "notify":
+        raw_to = req.get("timeout_ms") if req.get("timeout_ms") is not None else req.get("timeout")
         record, show_banner = store.push(
             summary=str(req.get("summary") or "Notification"),
             body=str(req.get("body") or ""),
-            app_name=str(req.get("app_name") or "Project_K"),
+            app_name=str(req.get("app_name") or req.get("app") or "Project_K"),
             urgency=req.get("urgency", "normal"),
-            timeout_ms=int(req.get("timeout_ms") if req.get("timeout_ms") is not None else -1),
+            timeout_ms=int(raw_to if raw_to is not None else -1),
             replaces_id=int(req.get("replaces_id") or 0),
             actions=list(req.get("actions") or []),
+            transient=bool(req.get("transient", False)),
         )
         if on_event is not None:
             on_event("notify", record, show_banner)
@@ -722,16 +709,29 @@ class FreedesktopNotificationBridge:
                 invocation.return_value(GLib.Variant("(u)", (0,)))
                 return
             urg = "normal"
-            if isinstance(hints, dict) and "urgency" in hints:
-                urg = normalize_urgency(hints.get("urgency"))
+            is_transient = False
+            rep_id = int(replaces_id or 0)
+            if isinstance(hints, dict):
+                if "urgency" in hints:
+                    urg = normalize_urgency(hints.get("urgency"))
+                if hints.get("transient"):
+                    is_transient = True
+                sync_key = hints.get("x-canonical-private-synchronous")
+                if sync_key:
+                    h = 5381
+                    for ch in str(sync_key):
+                        h = ((h << 5) + h + ord(ch)) & 0xFFFFFFFF
+                    rep_id = 9100 + (h % 800)
+                    is_transient = True
             record, show_banner = self.store.push(
                 summary=str(summary or ""),
                 body=str(body or ""),
                 app_name=str(app_name or "Système"),
                 urgency=urg,
                 timeout_ms=int(expire_timeout) if expire_timeout is not None else -1,
-                replaces_id=int(replaces_id or 0),
+                replaces_id=rep_id,
                 actions=list(actions or []),
+                transient=is_transient,
             )
             if self.on_event is not None:
                 self.on_event("notify", record, show_banner)

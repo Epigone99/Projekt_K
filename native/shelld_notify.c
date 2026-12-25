@@ -272,19 +272,17 @@ static void remove_from_array(NotifyItem *arr, int *len, int nid) {
 }
 
 static int store_push(const char *summary, const char *body, const char *app_name,
-                      const char *urgency_raw, int timeout_ms, int replaces_id, int *out_shown) {
+                      const char *urgency_raw, int timeout_ms, int replaces_id,
+                      int transient, int *out_shown) {
     char urg[16];
     normalize_urgency_str(urgency_raw, urg, sizeof(urg));
     int t_ms = (timeout_ms < 0) ? default_timeout_for(urg) : timeout_ms;
-    int nid = 0;
-    if (replaces_id > 0) {
-        for (int i = 0; i < g_history_len; i++) {
-            if (g_history[i].id == replaces_id) { nid = replaces_id; break; }
-        }
-    }
-    if (nid <= 0) nid = ++g_next_id;
+    int is_transient = (transient != 0) || (replaces_id >= 9000);
+    int nid = (replaces_id > 0) ? replaces_id : ++g_next_id;
 
-    remove_from_array(g_history, &g_history_len, nid);
+    if (!is_transient) {
+        remove_from_array(g_history, &g_history_len, nid);
+    }
     remove_from_array(g_active, &g_active_len, nid);
 
     NotifyItem rec;
@@ -295,13 +293,15 @@ static int store_push(const char *summary, const char *body, const char *app_nam
     snprintf(rec.body, sizeof(rec.body), "%s", body ? body : "");
     snprintf(rec.urgency, sizeof(rec.urgency), "%s", urg);
     rec.timeout_ms = t_ms;
-    rec.timestamp = (double)time(NULL);
+    rec.timestamp = (double)g_get_real_time() / 1000000.0;
     rec.read_flag = 0;
 
-    int ins_h = MIN(g_history_len, NOTIFY_MAX_HISTORY - 1);
-    for (int i = ins_h; i > 0; i--) g_history[i] = g_history[i - 1];
-    g_history[0] = rec;
-    if (g_history_len < NOTIFY_MAX_HISTORY) g_history_len++;
+    if (!is_transient) {
+        int ins_h = MIN(g_history_len, NOTIFY_MAX_HISTORY - 1);
+        for (int i = ins_h; i > 0; i--) g_history[i] = g_history[i - 1];
+        g_history[0] = rec;
+        if (g_history_len < NOTIFY_MAX_HISTORY) g_history_len++;
+    }
 
     int show_banner = (!g_dnd) || (strcmp(urg, "critical") == 0);
     if (show_banner) {
@@ -310,7 +310,9 @@ static int store_push(const char *summary, const char *body, const char *app_nam
         g_active[0] = rec;
         if (g_active_len < NOTIFY_MAX_VISIBLE) g_active_len++;
     }
-    store_save();
+    if (!is_transient) {
+        store_save();
+    }
     if (out_shown) *out_shown = show_banner;
     return nid;
 }
@@ -811,17 +813,22 @@ static GString *handle_rpc_line(const char *req) {
     }
     if (strcmp(action, "notify") == 0) {
         char sum[256] = "Notification", body[1024] = "", app[96] = "Project_K", urg[32] = "normal";
-        int t_ms = -1, rep_id = 0, shown = 0;
+        int t_ms = -1, rep_id = 0, transient = 0, shown = 0;
         (void)shelld_json_get_string(req, "summary", sum, sizeof(sum));
         (void)shelld_json_get_string(req, "body", body, sizeof(body));
-        (void)shelld_json_get_string(req, "app_name", app, sizeof(app));
+        if (!shelld_json_get_string(req, "app_name", app, sizeof(app))) {
+            (void)shelld_json_get_string(req, "app", app, sizeof(app));
+        }
         if (!shelld_json_get_string(req, "urgency", urg, sizeof(urg))) {
             int ui = 1;
             if (shelld_json_get_int(req, "urgency", &ui)) snprintf(urg, sizeof(urg), "%d", ui);
         }
-        (void)shelld_json_get_int(req, "timeout_ms", &t_ms);
+        if (!shelld_json_get_int(req, "timeout_ms", &t_ms)) {
+            (void)shelld_json_get_int(req, "timeout", &t_ms);
+        }
         (void)shelld_json_get_int(req, "replaces_id", &rep_id);
-        int nid = store_push(sum, body, app, urg, t_ms, rep_id, &shown);
+        (void)shelld_json_get_bool(req, "transient", &transient);
+        int nid = store_push(sum, body, app, urg, t_ms, rep_id, transient, &shown);
         sync_banners_ui();
         shelld_bar_on_notify_changed();
         g_string_append_printf(resp, "{\"ok\":true,\"id\":%d,\"shown\":%s,\"dnd\":%s}\n",
@@ -973,6 +980,7 @@ static void on_dbus_method(GDBusConnection *conn, const gchar *sender, const gch
         GVariant *actions = NULL, *hints = NULL;
         g_variant_get(params, "(&su&s&s&s@as@a{sv}i)", &app, &rep_id, &icon, &sum, &body, &actions, &hints, &exp_ms);
         const char *urg_str = "normal";
+        int transient = 0;
         if (hints) {
             GVariant *uv = g_variant_lookup_value(hints, "urgency", G_VARIANT_TYPE_BYTE);
             if (uv) {
@@ -981,11 +989,27 @@ static void on_dbus_method(GDBusConnection *conn, const gchar *sender, const gch
                 else if (ub >= 2) urg_str = "critical";
                 g_variant_unref(uv);
             }
+            GVariant *tv = g_variant_lookup_value(hints, "transient", G_VARIANT_TYPE_BOOLEAN);
+            if (tv) {
+                transient = g_variant_get_boolean(tv) ? 1 : 0;
+                g_variant_unref(tv);
+            }
+            GVariant *sv = g_variant_lookup_value(hints, "x-canonical-private-synchronous", G_VARIANT_TYPE_STRING);
+            if (sv) {
+                const gchar *skey = g_variant_get_string(sv, NULL);
+                if (skey && *skey) {
+                    guint32 h = 5381;
+                    for (const gchar *q = skey; *q; q++) h = ((h << 5) + h) + (guint32)(unsigned char)(*q);
+                    rep_id = (guint32)(9100 + (h % 800));
+                    transient = 1;
+                }
+                g_variant_unref(sv);
+            }
             g_variant_unref(hints);
         }
         if (actions) g_variant_unref(actions);
         int shown = 0;
-        int nid = store_push(sum, body, app, urg_str, (int)exp_ms, (int)rep_id, &shown);
+        int nid = store_push(sum, body, app, urg_str, (int)exp_ms, (int)rep_id, transient, &shown);
         sync_banners_ui();
         shelld_bar_on_notify_changed();
         g_dbus_method_invocation_return_value(inv, g_variant_new("(u)", (guint32)nid));
@@ -1104,16 +1128,26 @@ int shelld_notify_self_test(void) {
     g_history_len = 0; g_active_len = 0; g_next_id = 0; g_dnd = 0;
     int shown = 0;
     setenv("PROJECT_K_DRY_RUN", "1", 1);
-    int id = store_push("Test", "Body", "App", "normal", 4000, 0, &shown);
+    int id = store_push("Test", "Body", "App", "normal", 4000, 0, 0, &shown);
     if (id != 1 || !shown || g_history_len != 1 || store_unread_count() != 1) return 1;
     GString *r = handle_rpc_line("{\"action\":\"status\"}");
     int ok = (strstr(r->str, "\"unread_count\":1") != NULL);
     g_string_free(r, TRUE);
     if (!ok) return 2;
+    for (int k = 0; k < 5; k++) {
+        int oid = store_push("VOLUME", "10%", "Project_K HW", "normal", 1400, 9001, 1, &shown);
+        if (oid != 9001) return 4;
+    }
+    if (g_active_len != 2 || g_history_len != 1 || store_unread_count() != 1) return 5;
+    store_clear_history();
+    for (int k = 0; k < 5; k++) {
+        (void)store_push("VOLUME", "20%", "Project_K HW", "normal", 1400, 9001, 1, &shown);
+    }
+    if (g_active_len != 1 || g_history_len != 0 || store_unread_count() != 0) return 6;
+    store_clear_history();
     (void)store_set_dnd(1);
-    (void)store_push("Muted", "x", "App", "normal", 1000, 0, &shown);
+    (void)store_push("Muted", "x", "App", "normal", 1000, 0, 0, &shown);
     if (shown) return 3;
-    (void)store_remove_history(id);
     store_clear_history();
     return 0;
 }

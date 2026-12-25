@@ -1334,32 +1334,33 @@ def apply_wallpaper(
             return
 
     target = Path(os.path.expanduser(p)) if (m == "image" and p) else None
-    if target is not None and target.exists() and cfg.get("auto_adapt", True) and os.environ.get("PROJECT_K_DRY_RUN") != "1":
-        try:
-            acc_hex = extract_dominant_accent(target)
-            ThemeEngine(dry_run=False).set_accent_color(acc_hex, reload=True)
-        except Exception:
-            pass
     if target is None or not target.exists():
         w, h = (int(width), int(height)) if (width and height) else detect_monitor_resolution()
         out = Path.home() / ".cache" / "project_k" / "wallpaper.png"
         render_wallpaper(out, mode=(m if m in ("wireframe", "cosmic") else "black"), width=w, height=h)
         target = out
 
+    wall_applied_via_walld = False
     if m == "image" and p and target is not None and target.exists():
         fitted = fit_wallpaper_for_monitor(target, width, height)
         if _ensure_walld_and_set(fitted, detach_kw, transition=transition, duration_ms=duration_ms):
             subprocess.run(["pkill", "-x", "swaybg"], capture_output=True)
-            return
+            wall_applied_via_walld = True
     elif target is not None and target.exists():
         if _ensure_walld_and_set(target, detach_kw, transition=transition, duration_ms=duration_ms):
             subprocess.run(["pkill", "-x", "swaybg"], capture_output=True)
-            return
+            wall_applied_via_walld = True
 
-    if shutil.which("swaybg"):
-        if m == "image" and p:
-            target = fit_wallpaper_for_monitor(target, width, height)
-        subprocess.Popen(["swaybg", "-i", str(target), "-m", "fill"], **detach_kw)
+    if not wall_applied_via_walld and shutil.which("swaybg"):
+        sway_target = fit_wallpaper_for_monitor(target, width, height) if (m == "image" and p) else target
+        subprocess.Popen(["swaybg", "-i", str(sway_target), "-m", "fill"], **detach_kw)
+
+    if m == "image" and p and target is not None and target.exists() and cfg.get("auto_adapt", True) and os.environ.get("PROJECT_K_DRY_RUN") != "1":
+        try:
+            acc_hex = extract_dominant_accent(target)
+            ThemeEngine(dry_run=False).set_accent_color(acc_hex, reload=True)
+        except Exception:
+            pass
 
 
 def main() -> int:

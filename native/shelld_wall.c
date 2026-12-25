@@ -379,7 +379,7 @@ int shelld_wall_set_path_fx(const char *path, int fx, double duration_ms) {
     if (g_area) {
         int aw = gtk_widget_get_allocated_width(g_area);
         int ah = gtk_widget_get_allocated_height(g_area);
-        if (aw >= 64 && ah >= 64) { tw = aw; th = ah; }
+        if (aw >= 640 && ah >= 480) { tw = aw; th = ah; g_mon_w = aw; g_mon_h = ah; }
     }
 
     time_t mt = 0;
@@ -569,6 +569,45 @@ static void load_initial_wallpaper(void) {
     }
 }
 
+static void paint_surface_fit(cairo_t *cr, cairo_surface_t *surf, int w, int h, double alpha) {
+    if (!cr || !surf || w <= 0 || h <= 0) return;
+    int sw = cairo_image_surface_get_width(surf);
+    int sh = cairo_image_surface_get_height(surf);
+    cairo_save(cr);
+    if (sw > 0 && sh > 0 && (sw != w || sh != h)) {
+        double sc = fmax((double)w / (double)sw, (double)h / (double)sh);
+        double dw = sw * sc;
+        double dh = sh * sc;
+        cairo_translate(cr, ((double)w - dw) * 0.5, ((double)h - dh) * 0.5);
+        cairo_scale(cr, sc, sc);
+    }
+    cairo_set_source_surface(cr, surf, 0.0, 0.0);
+    if (sw != w || sh != h) {
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    }
+    if (alpha >= 0.999) cairo_paint(cr);
+    else cairo_paint_with_alpha(cr, alpha);
+    cairo_restore(cr);
+}
+
+static void on_area_size_allocate(GtkWidget *w, GtkAllocation *alloc, gpointer data) {
+    (void)w; (void)data;
+    if (!alloc || alloc->width < 640 || alloc->height < 480) return;
+    int size_changed = (alloc->width != g_mon_w || alloc->height != g_mon_h);
+    g_mon_w = alloc->width;
+    g_mon_h = alloc->height;
+    if (g_curr_surf && g_curr_path[0]) {
+        int sw = cairo_image_surface_get_width(g_curr_surf);
+        int sh = cairo_image_surface_get_height(g_curr_surf);
+        if (size_changed || sw != g_mon_w || sh != g_mon_h) {
+            char cur_copy[512];
+            snprintf(cur_copy, sizeof(cur_copy), "%s", g_curr_path);
+            g_curr_path[0] = '\0';
+            (void)shelld_wall_set_path_fx(cur_copy, WALL_FX_NONE, 0.0);
+        }
+    }
+}
+
 static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
     (void)data;
     int w = gtk_widget_get_allocated_width(widget);
@@ -590,8 +629,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
         double dh = (double)h;
 
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-        cairo_set_source_surface(cr, g_prev_surf, 0.0, 0.0);
-        cairo_paint(cr);
+        paint_surface_fit(cr, g_prev_surf, w, h, 1.0);
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
         if (g_fx_type == WALL_FX_OUTER) {
@@ -600,8 +638,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
             cairo_save(cr);
             cairo_arc(cr, dw * 0.5, dh * 0.5, r, 0.0, 2.0 * M_PI);
             cairo_clip(cr);
-            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-            cairo_paint(cr);
+            paint_surface_fit(cr, g_curr_surf, w, h, 1.0);
             cairo_restore(cr);
             if (t > 0.0 && t < 1.0) {
                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35 * (1.0 - e));
@@ -617,8 +654,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
             cairo_translate(cr, cx, cy);
             cairo_scale(cr, sc, sc);
             cairo_translate(cr, -cx, -cy);
-            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-            cairo_paint_with_alpha(cr, e);
+            paint_surface_fit(cr, g_curr_surf, w, h, e);
             cairo_restore(cr);
         } else if (g_fx_type == WALL_FX_WIPE) {
             double slant = dh * 0.22;
@@ -630,8 +666,7 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
             cairo_line_to(cr, -slant, dh);
             cairo_close_path(cr);
             cairo_clip(cr);
-            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-            cairo_paint(cr);
+            paint_surface_fit(cr, g_curr_surf, w, h, 1.0);
             cairo_restore(cr);
             if (t > 0.0 && t < 1.0) {
                 cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.35 * (1.0 - e));
@@ -641,13 +676,11 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
                 cairo_stroke(cr);
             }
         } else {
-            cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-            cairo_paint_with_alpha(cr, e);
+            paint_surface_fit(cr, g_curr_surf, w, h, e);
         }
     } else {
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-        cairo_set_source_surface(cr, g_curr_surf, 0.0, 0.0);
-        cairo_paint(cr);
+        paint_surface_fit(cr, g_curr_surf, w, h, 1.0);
     }
     return FALSE;
 }
@@ -714,6 +747,7 @@ int shelld_wall_init(void) {
     g_area = gtk_drawing_area_new();
     gtk_container_add(GTK_CONTAINER(g_win), g_area);
     g_signal_connect(g_area, "draw", G_CALLBACK(on_draw), NULL);
+    g_signal_connect(g_area, "size-allocate", G_CALLBACK(on_area_size_allocate), NULL);
 
     g_sock_fd = shelld_setup_unix_server("PROJECT_K_WALL_SOCK_PATH", "wall.sock", g_sock_path, sizeof(g_sock_path));
     if (g_sock_fd >= 0) {

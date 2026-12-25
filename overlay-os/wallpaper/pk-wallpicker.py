@@ -66,7 +66,7 @@ GENERATIVE_MODES: Tuple[Tuple[str, str, str, str, str], ...] = (
     ("animated_hype", "HYPE", "Grille radar perspective", "#ff4b2b", "#38bdf8"),
 )
 VIDEO_EXTS = getattr(WALL_MOD, "VIDEO_EXTS", {".mp4", ".webm", ".mkv", ".gif"})
-THUMB_W = 260
+THUMB_W = 420
 THUMB_H = 480
 
 
@@ -150,6 +150,9 @@ def _short_stem(p: str | Path) -> str:
             name = name[20:]
             break
     name = name.replace("_", " ").strip()
+    if name and name.replace("-", "").replace(" ", "").isdigit():
+        digits = name.replace("-", "").replace(" ", "")
+        return f"WALLPAPER · {digits[-6:]}"
     if len(name) > 38:
         name = name[:35].rstrip() + "…"
     return name or Path(p).name
@@ -160,7 +163,8 @@ def build_picker_catalog(
     gallery_dirs: Optional[List[Path]] = None,
     themes: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Construit le catalogue unifié (TOUS, BIBLIOTHÈQUES, onglet par bibliothèque, THÈMES)."""
+    """Construit le catalogue unifié épuré à 2 onglets : TOUS et BIBLIOTHÈQUES."""
+    _ = themes
     cp = Path(cfg_path) if cfg_path is not None else WALL_MOD.WALL_CFG_PATH
     wcfg = WALL_MOD.load_wallpaper_config(cp)
     libs_raw = wcfg.get("libraries") if isinstance(wcfg.get("libraries"), dict) else {}
@@ -213,94 +217,24 @@ def build_picker_catalog(
                 "library": lname,
             })
 
+    lib_cards: List[Dict[str, Any]] = []
+    for lname, lpaths in clean_libs:
+        is_act = per_ws and (active_lib == lname)
+        lib_cards.append({
+            "kind": "library",
+            "library": lname,
+            "paths": list(lpaths),
+            "path": lpaths[0],
+            "label": f"{lname} · ROTATION B1→B{len(lpaths)}",
+            "short_label": lname,
+            "badge": f"B1→B{len(lpaths)}",
+            "active": is_act,
+        })
+
     categories: List[Dict[str, Any]] = [
-        {"id": "TOUS", "label": "TOUS", "library_name": "", "is_active_lib": False, "items": all_items}
+        {"id": "TOUS", "label": "TOUS", "library_name": "", "is_active_lib": False, "items": all_items},
+        {"id": "BIBLIOTHÈQUES", "label": "BIBLIOTHÈQUES", "library_name": "", "is_active_lib": False, "items": lib_cards},
     ]
-
-    if clean_libs:
-        lib_cards: List[Dict[str, Any]] = []
-        for lname, lpaths in clean_libs:
-            is_act = per_ws and (active_lib == lname)
-            lib_cards.append({
-                "kind": "library",
-                "library": lname,
-                "paths": list(lpaths),
-                "path": lpaths[0],
-                "label": f"{lname} · ROTATION B1→B{len(lpaths)}",
-                "short_label": lname,
-                "badge": f"B1→B{len(lpaths)}",
-                "active": is_act,
-            })
-        categories.append({
-            "id": "BIBLIOTHÈQUES",
-            "label": "BIBLIOTHÈQUES",
-            "library_name": "",
-            "is_active_lib": False,
-            "items": lib_cards,
-        })
-        for lname, lpaths in clean_libs:
-            is_act_lib = per_ws and (active_lib == lname)
-            l_items: List[Dict[str, Any]] = []
-            for idx_b, lp in enumerate(lpaths, start=1):
-                pobj = Path(lp)
-                norm = WALL_MOD._norm_wall_path(pobj)
-                is_vid = pobj.suffix.lower() in VIDEO_EXTS
-                l_items.append({
-                    "kind": "video" if is_vid else "image",
-                    "path": str(pobj),
-                    "label": f"B{idx_b} · {_short_stem(pobj)}",
-                    "badge": f"B{idx_b}",
-                    "active": (not per_ws and norm == active_path_norm) or (is_act_lib and norm == active_path_norm),
-                    "library": lname,
-                })
-            categories.append({
-                "id": lname.upper(),
-                "label": lname.upper(),
-                "library_name": lname,
-                "is_active_lib": is_act_lib,
-                "items": l_items,
-            })
-
-    te = ThemeEngine(dry_run=True)
-    theme_list = themes if themes is not None else te.list_themes()
-    active_theme_id = te.get_active_theme().get("id", "monochrome-wireframe")
-    theme_items: List[Dict[str, Any]] = []
-    for t in theme_list:
-        tid = str(t.get("id") or "")
-        col = t.get("colors") or {}
-        theme_items.append({
-            "kind": "theme",
-            "theme_id": tid,
-            "label": str(t.get("name") or tid),
-            "short_label": str(t.get("name") or tid).split("/")[0].strip(),
-            "bg_rgb": tuple(col.get("bg_rgb", [8, 8, 10])),
-            "fg_hex": str(col.get("fg", "#f4f4f5")),
-            "accent_hex": str(col.get("accent", "#ffffff")),
-            "sec_hex": str(col.get("accent_secondary", "#71717a")),
-            "badge": "THÈME",
-            "active": tid == active_theme_id,
-        })
-    for mode_id, mode_lbl, _desc, m_acc, m_sec in GENERATIVE_MODES:
-        theme_items.append({
-            "kind": "mode",
-            "mode_id": mode_id,
-            "label": f"{mode_lbl} · {_desc}",
-            "short_label": mode_lbl,
-            "bg_rgb": (6, 8, 12) if mode_id != "black" else (0, 0, 0),
-            "fg_hex": "#f4f4f5",
-            "accent_hex": m_acc,
-            "sec_hex": m_sec,
-            "badge": "FOND",
-            "active": (not per_ws) and (active_mode == mode_id),
-        })
-
-    categories.append({
-        "id": "THÈMES",
-        "label": "THÈMES",
-        "library_name": "",
-        "is_active_lib": False,
-        "items": theme_items,
-    })
 
     return {
         "config": wcfg,
@@ -1009,6 +943,63 @@ def run_gui(initial_category: str = "") -> int:
             self._enqueue_priority_thumbs()
             self._ensure_anim_running()
 
+        def _teardown_resources(self) -> None:
+            self._stop_worker = True
+            try:
+                self._decode_q.put(None)
+            except Exception:
+                pass
+            if self._anim_timer_id:
+                GLib.source_remove(self._anim_timer_id)
+                self._anim_timer_id = 0
+            if self._sock_watch_id:
+                GLib.source_remove(self._sock_watch_id)
+                self._sock_watch_id = 0
+            if self._sock_fd is not None:
+                try:
+                    self._sock_fd.close()
+                except OSError:
+                    pass
+                self._sock_fd = None
+            try:
+                self._sock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        def _run_apply_and_close(self, job_fn: Any, close_after: bool, preview_msg: str) -> None:
+            def _log_err(exc: Exception) -> None:
+                try:
+                    with open("/tmp/pk_wallpicker.log", "a", encoding="utf-8") as lf:
+                        lf.write(f"[wallpicker] {exc}\n")
+                except OSError:
+                    pass
+
+            if close_after:
+                if getattr(self, "_closing", False):
+                    return
+                self._closing = True
+                self._teardown_resources()
+                self.hide()
+
+                def _runner() -> None:
+                    try:
+                        job_fn()
+                    except Exception as exc:
+                        _log_err(exc)
+                    finally:
+                        GLib.idle_add(self.destroy)
+
+                threading.Thread(target=_runner, daemon=False).start()
+            else:
+                def _preview_runner() -> None:
+                    try:
+                        job_fn()
+                    except Exception as exc:
+                        _log_err(exc)
+
+                threading.Thread(target=_preview_runner, daemon=True).start()
+                self._flash_status(preview_msg)
+
         def _activate_library_rotation(self, lib_name: str, close_after: bool = True) -> None:
             tr = self.prefs.get("transition", "outer")
             dur = int(self.prefs.get("duration_ms", 450))
@@ -1023,11 +1014,7 @@ def run_gui(initial_category: str = "") -> int:
                     duration_ms=dur,
                 )
 
-            threading.Thread(target=_job, daemon=True).start()
-            if close_after:
-                self.destroy()
-            else:
-                self._flash_status(f"Rotation active : {lib_name}")
+            self._run_apply_and_close(_job, close_after, f"Rotation active : {lib_name}")
 
         def _apply_item(self, item: Dict[str, Any], close_after: bool = True) -> None:
             kind = item.get("kind")
@@ -1053,11 +1040,7 @@ def run_gui(initial_category: str = "") -> int:
                     WALL_MOD.save_wallpaper_config("image", item["path"], per_workspace=False)
                     WALL_MOD.apply_wallpaper("image", item["path"], transition=tr, duration_ms=dur)
 
-            threading.Thread(target=_job, daemon=True).start()
-            if close_after:
-                self.destroy()
-            else:
-                self._flash_status(f"Aperçu : {item.get('short_label') or item.get('label')}")
+            self._run_apply_and_close(_job, close_after, f"Aperçu : {item.get('short_label') or item.get('label')}")
 
         def _on_key(self, _w: Any, ev: Any) -> bool:
             kn = Gdk.keyval_name(ev.keyval) or ""
@@ -1180,7 +1163,9 @@ def run_gui(initial_category: str = "") -> int:
             if hit is not None:
                 items = self._current_items()
                 if items:
-                    self._apply_item(items[int(hit["idx"]) % len(items)], close_after=True)
+                    sel_idx = int(hit["idx"]) % len(items)
+                    self.active_idx = sel_idx
+                    self._apply_item(items[sel_idx], close_after=True)
                 return True
 
             self.destroy()
@@ -1396,8 +1381,8 @@ def run_gui(initial_category: str = "") -> int:
                 self.cat_hitboxes.append((cx_cur - 10.0, bar_y - 16.0, cw_m + 20.0, 28.0, ci))
                 cx_cur += cw_m + gap_c
 
-            # Micro-bouton options en bas à droite (icône engrenage vectorielle Cairo)
-            gx, gy, gw, gh = w - 44.0, bar_y - 16.0, 26.0, 24.0
+            # Micro-bouton options accolé à droite de la barre basse (ne chevauche jamais l'avatar IA)
+            gx, gy, gw, gh = cx_cur + 6.0, bar_y - 16.0, 26.0, 24.0
             self.gear_btn_box = (gx, gy, gw, gh)
             cr.set_source_rgba(0.06, 0.07, 0.10, 0.55 * self.intro)
             _draw_rounded_rect(cr, gx, gy, gw, gh, 6.0)
@@ -1468,24 +1453,7 @@ def run_gui(initial_category: str = "") -> int:
             return False
 
         def _on_destroy(self, *_args: Any) -> None:
-            self._stop_worker = True
-            self._decode_q.put(None)
-            if self._anim_timer_id:
-                GLib.source_remove(self._anim_timer_id)
-                self._anim_timer_id = 0
-            if self._sock_watch_id:
-                GLib.source_remove(self._sock_watch_id)
-                self._sock_watch_id = 0
-            if self._sock_fd is not None:
-                try:
-                    self._sock_fd.close()
-                except OSError:
-                    pass
-                self._sock_fd = None
-            try:
-                self._sock_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._teardown_resources()
             if Gtk.main_level() > 0:
                 Gtk.main_quit()
 
@@ -1539,8 +1507,10 @@ def _self_test() -> int:
         WALL_MOD.save_wallpaper_libraries({"Noir Manga": [str(img1), str(img2)]}, "Noir Manga", True, cfg_path=cfg)
         cat = build_picker_catalog(cfg_path=cfg, gallery_dirs=[gal])
         ids = [c["id"] for c in cat["categories"]]
-        assert "TOUS" in ids and "BIBLIOTHÈQUES" in ids and "NOIR MANGA" in ids and "THÈMES" in ids
+        assert ids == ["TOUS", "BIBLIOTHÈQUES"], f"Unexpected categories: {ids}"
         assert len(cat["categories"][0]["items"]) == 2
+        assert len(cat["categories"][1]["items"]) == 1
+        assert _short_stem("2026-10-18-03-08-44-914670.jpg") == "WALLPAPER · 914670"
 
     print("WALLPICKER SELF-TEST OK")
     return 0
@@ -1549,7 +1519,7 @@ def _self_test() -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Project_K — Sélecteur interactif de thèmes & fonds (style 43PR)")
     parser.add_argument("--self-test", action="store_true", help="Exécute l'auto-test sans interface graphique")
-    parser.add_argument("--category", type=str, default="", help="Catégorie initiale (TOUS, BIBLIOTHÈQUES, THÈMES ou nom de bibliothèque)")
+    parser.add_argument("--category", type=str, default="", help="Catégorie initiale (TOUS ou BIBLIOTHÈQUES)")
     args = parser.parse_args(argv)
 
     if args.self_test:

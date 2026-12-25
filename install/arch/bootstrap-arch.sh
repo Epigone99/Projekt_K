@@ -52,7 +52,11 @@ sudo pacman -Syu --noconfirm --needed \
     mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono ttf-dejavu
 
 echo "[3/6] Activation des services système + droits sudo Agent IA Project_K..."
-sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
+if [[ -d /run/systemd/system ]]; then
+    sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
+else
+    sudo systemctl enable NetworkManager bluetooth power-profiles-daemon
+fi
 echo "${TARGET_USER} ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/99-project-k-ai >/dev/null
 sudo chmod 440 /etc/sudoers.d/99-project-k-ai
 

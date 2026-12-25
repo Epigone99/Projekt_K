@@ -145,6 +145,22 @@ EOF
     if [[ -f "$REPO_ROOT/install/usb/README.md" ]]; then
         cp -f "$REPO_ROOT/install/usb/README.md" "$usb_root/LISEZMOI_PROJECT_K.md"
     fi
+    if [[ -f "$REPO_ROOT/install/usb/LISEZMOI_INSTALLATION_PC.md" ]]; then
+        cp -f "$REPO_ROOT/install/usb/LISEZMOI_INSTALLATION_PC.md" "$usb_root/LISEZMOI_INSTALLATION_PC.md"
+    fi
+    cat > "$usb_root/INSTALLER_PROJECT_K_SUR_PC.sh" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$DIR/Project_k/install/usb/install-replace-ubuntu.sh" ]]; then
+    exec bash "$DIR/Project_k/install/usb/install-replace-ubuntu.sh" "$@"
+fi
+if [[ -f /run/archiso/bootmnt/Project_k/install/usb/install-replace-ubuntu.sh ]]; then
+    exec bash /run/archiso/bootmnt/Project_k/install/usb/install-replace-ubuntu.sh "$@"
+fi
+echo "Erreur : install-replace-ubuntu.sh introuvable sur la clé PROJECT_K." >&2
+exit 1
+EOF
 }
 
 sync_project_and_wallpapers() {
