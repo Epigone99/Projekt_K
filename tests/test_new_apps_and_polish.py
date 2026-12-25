@@ -3533,7 +3533,34 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertTrue(inst_pc_sh.is_file())
         self.assertEqual(subprocess.run(["bash", "-n", str(inst_pc_sh)], capture_output=True, text=True).returncode, 0)
         self.assertEqual(subprocess.run(["bash", str(inst_pc_sh), "--self-test"], capture_output=True, text=True).returncode, 0)
-        self.assertEqual(subprocess.run(["bash", "-n", str(REPO_ROOT / "install" / "usb" / "make-live-usb.sh")], capture_output=True, text=True).returncode, 0)
+        make_usb_sh = REPO_ROOT / "install" / "usb" / "make-live-usb.sh"
+        self.assertEqual(subprocess.run(["bash", "-n", str(make_usb_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", str(make_usb_sh), "--self-test"], capture_output=True, text=True).returncode, 0)
+
+        # 3c. Bundle Zen live + Antigravity 2.0 + Discord/KeePassXC + boot 1-clic
+        sync_zen_py = REPO_ROOT / "zen-custom" / "sync_live_profile.py"
+        self.assertTrue(sync_zen_py.is_file() and os.access(sync_zen_py, os.X_OK))
+        sz = subprocess.run([sys.executable, str(sync_zen_py), "--self-test"], capture_output=True, text=True)
+        self.assertEqual(sz.returncode, 0, sz.stderr + sz.stdout)
+        self.assertIn("SYNC-LIVE-PROFILE SELF-TEST OK", sz.stdout)
+
+        boot_arch_sh = REPO_ROOT / "install" / "arch" / "bootstrap-arch.sh"
+        self.assertEqual(subprocess.run(["bash", "-n", str(boot_arch_sh)], capture_output=True, text=True).returncode, 0)
+        ba_txt = boot_arch_sh.read_text(encoding="utf-8")
+        for tok in ("discord", "keepassxc", "antigravity-2.0.tar.zst", "zen-latest.tar.xz", "pk-start-hyprland", "nss", "libcups", "at-spi2-core"):
+            self.assertIn(tok, ba_txt)
+
+        live_sh = REPO_ROOT / "install" / "usb" / "live-test.sh"
+        self.assertEqual(subprocess.run(["bash", "-n", str(live_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertIn("pk-install-pc.desktop", live_sh.read_text(encoding="utf-8"))
+
+        ipc_txt = inst_pc_sh.read_text(encoding="utf-8")
+        for tok in ("NOPASSWD", "zen-user-profile.tar.zst", "RESTAURER_SAUVEGARDE.sh"):
+            self.assertIn(tok, ipc_txt)
+
+        musb_txt = make_usb_sh.read_text(encoding="utf-8")
+        for tok in ("00a-install-replace-ubuntu.conf", "INSTALLER_PROJECT_K_BOOT.sh"):
+            self.assertIn(tok, musb_txt)
 
         # 4. Écran de verrouillage épuré (aucun texte de coin)
         for lock_f in ("hyprlock.conf", "pk-lock.py"):

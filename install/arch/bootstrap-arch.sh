@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ══════════════════════════════════════════════════════════════════════
-# PROJECT_K — BOOTSTRAP COMPLET ARCH LINUX (Hyprland + Zen + Steam-ready)
+# PROJECT_K — BOOTSTRAP COMPLET ARCH LINUX (Hyprland + Zen + Discord + Antigravity 2.0)
 # À exécuter uniquement sur une installation Arch Linux cible.
+# Options : --mode normal|server   --with-steam
 # ══════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -13,16 +14,34 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET_USER="${SUDO_USER:-$USER}"
 TARGET_HOME="$(eval echo "~$TARGET_USER")"
-PK_MODE="${1:-}"
-if [[ "$PK_MODE" == "--mode" ]]; then
-    PK_MODE="${2:-}"
-fi
+PK_MODE=""
+WITH_STEAM=0
+
+while (( $# > 0 )); do
+    case "$1" in
+        --mode)
+            PK_MODE="${2:-normal}"
+            shift 2
+            ;;
+        --with-steam)
+            WITH_STEAM=1
+            shift
+            ;;
+        normal|server|tty)
+            PK_MODE="$1"
+            shift
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
 
 if [[ -z "$PK_MODE" ]]; then
     echo "╔══════════════════════════════════════════════════════════════════╗"
     echo "║         PROJECT_K ARCH // CHOIX DU MODE D'INSTALLATION           ║"
     echo "╠══════════════════════════════════════════════════════════════════╣"
-    echo "║  [1] normal  — Bureau Hyprland + Zen + Discord + Steam + Outils  ║"
+    echo "║  [1] normal  — Hyprland + Zen + Discord + KeePass + Antigravity  ║"
     echo "║  [2] server  — TTY Only (Serveur console pure, sans GUI)         ║"
     echo "╚══════════════════════════════════════════════════════════════════╝"
     read -r -p "Mode [1/2] (défaut = 1) : " _m || true
@@ -32,14 +51,14 @@ if [[ -z "$PK_MODE" ]]; then
     esac
 fi
 
-echo "[1/6] Activation du dépôt [multilib] (Steam / 32-bit)..."
+echo "[1/7] Activation du dépôt [multilib]..."
 if grep -qE '^\s*#\s*\[multilib\]' /etc/pacman.conf; then
     sudo sed -i '/^\s*#\s*\[multilib\]/,+1 s/^\s*#\s*//' /etc/pacman.conf
 fi
 
-echo "[2/6] Mise à jour et installation des paquets Arch..."
+echo "[2/7] Mise à jour et installation des paquets Arch (Discord, KeePassXC, Wayland, Electron)..."
 sudo pacman -Syu --noconfirm --needed \
-    base-devel git curl rsync efibootmgr \
+    base-devel git curl rsync efibootmgr zstd \
     hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
     kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa \
     pipewire wireplumber pipewire-pulse pipewire-alsa playerctl \
@@ -48,10 +67,11 @@ sudo pacman -Syu --noconfirm --needed \
     python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip \
     webp-pixbuf-loader swaybg \
     gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 \
+    nss nspr at-spi2-core libcups libdrm libxcomposite libxdamage libxrandr libxkbcommon alsa-lib libsecret gnome-keyring \
     gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
     mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono ttf-dejavu
 
-echo "[3/6] Activation des services système + droits sudo Agent IA Project_K..."
+echo "[3/7] Activation des services système + droits sudo Agent IA Project_K..."
 if [[ -d /run/systemd/system ]]; then
     sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
 else
@@ -60,21 +80,113 @@ fi
 echo "${TARGET_USER} ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/99-project-k-ai >/dev/null
 sudo chmod 440 /etc/sudoers.d/99-project-k-ai
 
-echo "[4/6] Installation de yay (AUR) + Zen Browser..."
-if ! command -v yay >/dev/null 2>&1; then
-    TMP_YAY="$(mktemp -d)"
-    git clone https://aur.archlinux.org/yay-bin.git "$TMP_YAY/yay-bin"
-    (cd "$TMP_YAY/yay-bin" && makepkg -si --noconfirm)
-    rm -rf "$TMP_YAY"
+echo "[4/7] Installation de Zen Browser (dernière version) + yay (AUR)..."
+ZEN_BUNDLE=""
+for cand in /tmp/pk_bundles/zen-latest.tar.xz /run/archiso/bootmnt/Bundles/zen-latest.tar.xz; do
+    if [[ -f "$cand" ]]; then
+        ZEN_BUNDLE="$cand"
+        break
+    fi
+done
+if [[ ! -x /opt/zen-browser/zen ]]; then
+    TMP_ZEN=""
+    if [[ -z "$ZEN_BUNDLE" ]]; then
+        TMP_ZEN="/tmp/zen-latest-dl.tar.xz"
+        curl -fL --retry 3 https://github.com/zen-browser/desktop/releases/latest/download/zen.linux-x86_64.tar.xz -o "$TMP_ZEN" || true
+        [[ -s "$TMP_ZEN" ]] && ZEN_BUNDLE="$TMP_ZEN"
+    fi
+    if [[ -n "$ZEN_BUNDLE" && -f "$ZEN_BUNDLE" ]]; then
+        sudo mkdir -p /opt/zen-browser
+        sudo tar -xJf "$ZEN_BUNDLE" -C /opt/zen-browser --strip-components=1
+        [[ -n "$TMP_ZEN" ]] && rm -f "$TMP_ZEN"
+    fi
 fi
-if ! command -v zen-browser >/dev/null 2>&1; then
+
+if [[ -x /opt/zen-browser/zen ]]; then
+    sudo tee /usr/local/bin/zen-browser >/dev/null <<'ZEOF'
+#!/usr/bin/env bash
+export MOZ_ENABLE_WAYLAND=1
+export MOZ_LEGACY_PROFILES=1
+if [[ -d "$HOME/.zen/project_k.default" ]]; then
+    exec /opt/zen-browser/zen --profile "$HOME/.zen/project_k.default" "$@"
+fi
+exec /opt/zen-browser/zen "$@"
+ZEOF
+    sudo chmod 755 /usr/local/bin/zen-browser
+
+    ZEN_ICON="/opt/zen-browser/browser/chrome/icons/default/default128.png"
+    [[ -f "$ZEN_ICON" ]] || ZEN_ICON="web-browser"
+    sudo tee /usr/share/applications/zen-browser.desktop >/dev/null <<EOF
+[Desktop Entry]
+Name=Zen Browser
+Comment=Navigateur Zen Browser (Project_K)
+Exec=/usr/local/bin/zen-browser %u
+Icon=${ZEN_ICON}
+Terminal=false
+Type=Application
+StartupWMClass=zen
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+EOF
+fi
+
+if ! command -v yay >/dev/null 2>&1; then
+    (
+        TMP_YAY="$(mktemp -d)"
+        trap 'rm -rf "$TMP_YAY"' EXIT
+        git clone https://aur.archlinux.org/yay-bin.git "$TMP_YAY/yay-bin" &&
+            (cd "$TMP_YAY/yay-bin" && makepkg -si --noconfirm)
+    ) || true
+fi
+if [[ ! -x /opt/zen-browser/zen ]] && ! command -v zen-browser >/dev/null 2>&1 && command -v yay >/dev/null 2>&1; then
     yay -S --noconfirm --needed zen-browser-bin || true
 fi
 
-echo "[5/6] Compilation des binaires natifs C / Rust (pk-sysinfo, pk-wall, pk-fx, pk-walld, pkctl-fast)..."
+echo "[5/7] Installation d'Antigravity 2.0 (si présent dans les bundles)..."
+AGY_BUNDLE=""
+for cand in /tmp/pk_bundles/antigravity-2.0.tar.zst /run/archiso/bootmnt/Bundles/antigravity-2.0.tar.zst; do
+    if [[ -f "$cand" ]]; then
+        AGY_BUNDLE="$cand"
+        break
+    fi
+done
+if [[ -n "$AGY_BUNDLE" ]]; then
+    mkdir -p "${TARGET_HOME}/.local/bin" "${TARGET_HOME}/.local/share/applications"
+    tar --zstd -C "${TARGET_HOME}" -xf "$AGY_BUNDLE"
+    cat > "${TARGET_HOME}/.local/bin/antigravity-desktop" <<'AGYEOF'
+#!/usr/bin/env bash
+exec "$HOME/.local/share/antigravity-desktop/antigravity" --no-sandbox --ozone-platform-hint=auto "$@"
+AGYEOF
+    chmod 755 "${TARGET_HOME}/.local/bin/antigravity-desktop"
+    ln -sfn "${TARGET_HOME}/.local/bin/antigravity-desktop" "${TARGET_HOME}/.local/bin/antigravity"
+    for bin_p in "${TARGET_HOME}/.local/bin/agy" "${TARGET_HOME}/.local/bin/agy-free"; do
+        [[ -f "$bin_p" ]] && chmod 755 "$bin_p" || true
+    done
+    cat > "${TARGET_HOME}/.local/share/applications/antigravity-desktop.desktop" <<EOF
+[Desktop Entry]
+Name=Antigravity 2.0
+Comment=Google Antigravity Desktop Hub & Agent Orchestrator
+GenericName=AI Agent Platform
+Exec=${TARGET_HOME}/.local/bin/antigravity-desktop --no-sandbox --ozone-platform-hint=auto %U
+Icon=${TARGET_HOME}/.local/share/antigravity-desktop/antigravity.png
+Type=Application
+StartupNotify=true
+StartupWMClass=antigravity
+Categories=Development;Utility;
+Keywords=antigravity;agents;gemini;ai;hub;
+MimeType=x-scheme-handler/antigravity;
+EOF
+    chmod 755 "${TARGET_HOME}/.local/share/applications/antigravity-desktop.desktop"
+    sudo chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.local" "${TARGET_HOME}/.gemini" "${TARGET_HOME}/.config/Antigravity" 2>/dev/null || true
+    echo "  -> Antigravity 2.0 installé dans ${TARGET_HOME}/.local/share/antigravity-desktop"
+else
+    echo "  -> Bundle Antigravity 2.0 absent (ignoré)."
+fi
+
+echo "[6/7] Compilation des binaires natifs C / Rust (pk-sysinfo, pk-wall, pk-fx, pk-walld, pkctl-fast)..."
 bash "$REPO_ROOT/native/build.sh"
 
-echo "[6/6] Déploiement Project_K (mode=${PK_MODE})..."
+echo "[7/7] Déploiement Project_K (mode=${PK_MODE}, steam=${WITH_STEAM})..."
 bash "$REPO_ROOT/install.sh" --full --home "$TARGET_HOME"
 
 mkdir -p "${TARGET_HOME}/.config/project_k"
@@ -82,15 +194,30 @@ if [[ "$PK_MODE" == "server" ]]; then
     cat > "${TARGET_HOME}/.config/project_k/edition.json" <<'EOF'
 {"edition": "server", "tty_only": true, "steam": false}
 EOF
-else
+elif [[ "$WITH_STEAM" == "1" ]]; then
     sudo pacman -S --noconfirm --needed steam gamemode mangohud lib32-mesa vulkan-icd-loader lib32-vulkan-icd-loader || true
     cat > "${TARGET_HOME}/.config/project_k/edition.json" <<'EOF'
 {"edition": "normal", "tty_only": false, "steam": true}
 EOF
+else
+    cat > "${TARGET_HOME}/.config/project_k/edition.json" <<'EOF'
+{"edition": "normal", "tty_only": false, "steam": false}
+EOF
 fi
 chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/project_k" || true
 
-# Prompt Zsh épuré aligné sur Ubuntu (robbyrussell + indicateur git minimal)
+# PATH utilisateur (~/.local/bin) + Prompt Zsh épuré
+for _rc in "${TARGET_HOME}/.bashrc" "${TARGET_HOME}/.zshrc"; do
+    [[ -f "$_rc" ]] || touch "$_rc"
+    if ! grep -q 'HOME/.local/bin' "$_rc"; then
+        cat >> "$_rc" <<'PATHPK'
+
+export PATH="$HOME/.local/bin:$PATH"
+PATHPK
+    fi
+    chown "${TARGET_USER}:${TARGET_USER}" "$_rc" || true
+done
+
 if [[ -f "${TARGET_HOME}/.zshrc" ]]; then
     sed -i 's/^ZSH_THEME=.*/ZSH_THEME="robbyrussell"/' "${TARGET_HOME}/.zshrc" || true
     if ! grep -q 'ZSH_THEME_GIT_PROMPT_DIRTY' "${TARGET_HOME}/.zshrc"; then
@@ -123,13 +250,24 @@ PKFETCH
 done
 
 if [[ "$PK_MODE" != "server" ]]; then
+    sudo tee /usr/local/bin/pk-start-hyprland >/dev/null <<'HYPREOF'
+#!/usr/bin/env bash
+export PATH="$HOME/.local/bin:$PATH"
+CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
+if command -v start-hyprland >/dev/null 2>&1; then
+    exec start-hyprland -- -c "$CFG"
+fi
+exec Hyprland -c "$CFG"
+HYPREOF
+    sudo chmod 755 /usr/local/bin/pk-start-hyprland
+
     sudo mkdir -p /etc/greetd
     sudo tee /etc/greetd/config.toml >/dev/null <<EOF
 [terminal]
 vt = 1
 
 [default_session]
-command = "start-hyprland -- -c ${TARGET_HOME}/.config/project_k/overlay-os/hyprland.lua"
+command = "/usr/local/bin/pk-start-hyprland"
 user = "${TARGET_USER}"
 EOF
     sudo systemctl enable greetd
@@ -137,6 +275,7 @@ fi
 
 echo ""
 echo "Arch Linux + Project_K prêt !"
-echo "  - Installer Steam en 1 commande : sudo pacman -S steam"
+echo "  - Apps incluses : Zen Browser (profil à jour), Discord, KeePassXC, Antigravity 2.0."
+echo "  - Installer Steam en option : sudo pacman -S steam"
 echo "  - Mettre à jour tout le système : yay"
 echo "  - Redémarrer pour entrer directement sous Hyprland + Project_K."

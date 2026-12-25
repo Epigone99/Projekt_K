@@ -239,26 +239,67 @@ else
         webp-pixbuf-loader swaybg
         gtk3 gtk-layer-shell webkit2gtk-4.1 vte3
         gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad
-        neovim ripgrep fd keepassxc rclone git rsync curl ttf-jetbrains-mono ttf-dejavu
+        neovim ripgrep fd keepassxc rclone git rsync curl zstd ttf-jetbrains-mono ttf-dejavu
         mesa vulkan-icd-loader gcc pkgconf mpv
     )
     [[ "$INSTALL_EXTRA_APPS" == "1" ]] && PKGS+=(discord)
     pacman -S --noconfirm --needed "${PKGS[@]}"
 
+    USB_ROOT_LIVE="$(dirname "$SRC")"
     if [[ "$INSTALL_EXTRA_APPS" == "1" && ! -x /opt/zen-browser/zen ]]; then
-        echo "  -> Téléchargement de Zen Browser..."
-        mkdir -p /opt/zen-browser
-        if curl -fL --retry 3 https://github.com/zen-browser/desktop/releases/latest/download/zen.linux-x86_64.tar.xz -o /tmp/zen.tar.xz; then
-            tar -xJf /tmp/zen.tar.xz -C /opt/zen-browser --strip-components=1
+        ZEN_LOCAL="${USB_ROOT_LIVE}/Bundles/zen-latest.tar.xz"
+        ZEN_ARCHIVE=""
+        if [[ -f "$ZEN_LOCAL" ]]; then
+            echo "  -> Installation de Zen Browser depuis la clé USB (offline)..."
+            ZEN_ARCHIVE="$ZEN_LOCAL"
+        else
+            echo "  -> Téléchargement de Zen Browser..."
+            if curl -fL --retry 3 https://github.com/zen-browser/desktop/releases/latest/download/zen.linux-x86_64.tar.xz -o /tmp/zen.tar.xz; then
+                ZEN_ARCHIVE="/tmp/zen.tar.xz"
+            fi
+        fi
+        if [[ -n "$ZEN_ARCHIVE" && -f "$ZEN_ARCHIVE" ]]; then
+            mkdir -p /opt/zen-browser
+            tar -xJf "$ZEN_ARCHIVE" -C /opt/zen-browser --strip-components=1
             cat > /usr/local/bin/zen-browser <<'ZEOF'
 #!/usr/bin/env bash
 export MOZ_ENABLE_WAYLAND=1
-exec /opt/zen-browser/zen --profile "$HOME/.zen/project_k.default" "$@"
+export MOZ_LEGACY_PROFILES=1
+if [[ -d "$HOME/.zen/project_k.default" ]]; then
+    exec /opt/zen-browser/zen --profile "$HOME/.zen/project_k.default" "$@"
+fi
+exec /opt/zen-browser/zen "$@"
 ZEOF
             chmod +x /usr/local/bin/zen-browser
+            ZEN_ICON="/opt/zen-browser/browser/chrome/icons/default/default128.png"
+            [[ -f "$ZEN_ICON" ]] || ZEN_ICON="web-browser"
+            cat > /usr/share/applications/zen-browser.desktop <<EOF
+[Desktop Entry]
+Name=Zen Browser
+Comment=Navigateur Zen Browser (Project_K)
+Exec=/usr/local/bin/zen-browser %u
+Icon=${ZEN_ICON}
+Terminal=false
+Type=Application
+StartupWMClass=zen
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+EOF
             rm -f /tmp/zen.tar.xz
         fi
     fi
+
+    # Raccourci 1-clic dans Wofi / bureau pour installer Project_K sur le PC (remplacer Ubuntu)
+    cat > /usr/share/applications/pk-install-pc.desktop <<'INSTEOF'
+[Desktop Entry]
+Name=Installer Project_K sur le PC (Remplacer Ubuntu)
+Comment=Remplace la partition Ubuntu par Arch + Project_K (conserve Windows & EFI)
+Exec=kitty -e sudo bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=System;
+INSTEOF
 fi
 
 # Libérer immédiatement le cache pacman en RAM (tmpfs cowspace) afin d'éviter 15-20% de RAM occupée au repos
@@ -302,6 +343,42 @@ if [[ "$PK_EDITION" == "normal" && -f "/home/${PK_USER}/Project_k/native/build.s
     # Libérer gcc et pkgconf devenus inutiles en tmpfs RAM (~310 Mo économisés sur Live USB)
     pacman -Rdd --noconfirm gcc pkgconf 2>/dev/null || true
 fi
+# Préparer le profil Zen live depuis Bundles/ (supprimé ensuite pour économiser la RAM)
+USB_BUNDLES_LIVE="$(dirname "$SRC")/Bundles"
+if [[ -f "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" ]]; then
+    echo "  -> Extraction du profil Zen Browser à jour depuis la clé USB..."
+    mkdir -p "/home/${PK_USER}/Project_k/zen-custom/user-profile"
+    tar --zstd -C "/home/${PK_USER}/Project_k/zen-custom/user-profile" -xf "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" || true
+    chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/Project_k/zen-custom/user-profile" || true
+fi
+
+# Installer Antigravity 2.0 en Live si RAM disponible >= 6 Gio
+if [[ "$PK_EDITION" == "normal" && -f "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" ]]; then
+    AVAIL_MEM_KB="$(awk '/MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+    if (( AVAIL_MEM_KB >= 6291456 )); then
+        echo "  -> Extraction d'Antigravity 2.0 (RAM suffisante)..."
+        mkdir -p "/home/${PK_USER}/.local/bin" "/home/${PK_USER}/.local/share/applications"
+        tar --zstd -C "/home/${PK_USER}" -xf "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" || true
+        cat > "/home/${PK_USER}/.local/bin/antigravity-desktop" <<'AGYEOF'
+#!/usr/bin/env bash
+exec "$HOME/.local/share/antigravity-desktop/antigravity" --no-sandbox --ozone-platform-hint=auto "$@"
+AGYEOF
+        chmod 755 "/home/${PK_USER}/.local/bin/antigravity-desktop"
+        ln -sfn "/home/${PK_USER}/.local/bin/antigravity-desktop" "/home/${PK_USER}/.local/bin/antigravity"
+        cat > "/home/${PK_USER}/.local/share/applications/antigravity-desktop.desktop" <<EOF
+[Desktop Entry]
+Name=Antigravity 2.0
+Comment=Google Antigravity Desktop Hub & Agent Orchestrator
+Exec=/home/${PK_USER}/.local/bin/antigravity-desktop --no-sandbox --ozone-platform-hint=auto %U
+Icon=/home/${PK_USER}/.local/share/antigravity-desktop/antigravity.png
+Type=Application
+StartupWMClass=antigravity
+Categories=Development;Utility;
+EOF
+        chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.local" "/home/${PK_USER}/.gemini" "/home/${PK_USER}/.config/Antigravity" 2>/dev/null || true
+    fi
+fi
+
 su - "$PK_USER" -c 'cd ~/Project_k && bash ./install.sh --full'
 # Supprimer la copie tampon du profil Zen une fois déployée dans ~/.zen (économise ~50 Mo de RAM)
 rm -rf "/home/${PK_USER}/Project_k/zen-custom/user-profile" 2>/dev/null || true

@@ -161,6 +161,66 @@ fi
 echo "Erreur : install-replace-ubuntu.sh introuvable sur la clé PROJECT_K." >&2
 exit 1
 EOF
+
+    cat > "$usb_root/INSTALLER_PROJECT_K_BOOT.sh" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+loadkeys fr 2>/dev/null || true
+clear
+echo "══════════════════════════════════════════════════════════════════════"
+echo "  PROJECT_K — INSTALLATION 1-CLIC (Remplace Ubuntu, préserve Windows)"
+echo "══════════════════════════════════════════════════════════════════════"
+
+check_net() {
+    curl -fsI --max-time 4 https://archlinux.org >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1
+}
+
+if ! check_net; then
+    echo ""
+    echo "[réseau] Connexion Internet non détectée — configuration Wi-Fi :"
+    while ! check_net; do
+        echo "Cartes Wi-Fi détectées :"
+        iwctl device list 2>/dev/null || true
+        WIFI_DEV="$(iwctl device list 2>/dev/null | awk '/station/{print $1; exit}' || true)"
+        [[ -n "$WIFI_DEV" ]] || WIFI_DEV="wlan0"
+        iwctl station "$WIFI_DEV" scan 2>/dev/null || true
+        sleep 2
+        iwctl station "$WIFI_DEV" get-networks 2>/dev/null || true
+        echo ""
+        read -r -p "Nom du réseau Wi-Fi (SSID, ou Entrée pour retester Ethernet) : " WIFI_SSID || true
+        if [[ -n "$WIFI_SSID" ]]; then
+            read -r -s -p "Mot de passe Wi-Fi pour '$WIFI_SSID' : " WIFI_PASS || true
+            echo ""
+            iwctl --passphrase "$WIFI_PASS" station "$WIFI_DEV" connect "$WIFI_SSID" || true
+            sleep 3
+        fi
+        check_net || echo "[réseau] Toujours hors-ligne, nouvel essai..."
+    done
+fi
+echo "[réseau] Connexion Internet OK !"
+exec bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh "$@"
+EOF
+
+    # Mettre à jour le menu systemd-boot avec l'entrée d'installation 1-clic (fonctionne aussi en --sync-only)
+    if [[ -f "$usb_root/loader/entries/00-project-k.conf" ]]; then
+        local arch_uuid
+        arch_uuid="$(grep -oE 'archisosearchuuid=[^[:space:]]+' "$usb_root/loader/entries/00-project-k.conf" | head -n1 | cut -d= -f2 || true)"
+        if [[ -n "$arch_uuid" ]]; then
+            cat > "$usb_root/loader/loader.conf" <<'LEOF'
+timeout 8
+default 00-project-k.conf
+console-mode auto
+beep off
+LEOF
+            cat > "$usb_root/loader/entries/00a-install-replace-ubuntu.conf" <<IEOF
+title    Project_K - INSTALLER SUR LE PC (Remplacer Ubuntu)
+sort-key 00a
+linux    /arch/boot/x86_64/vmlinuz-linux
+initrd   /arch/boot/x86_64/initramfs-linux.img
+options  archisobasedir=arch archisosearchuuid=${arch_uuid} script=/run/archiso/bootmnt/INSTALLER_PROJECT_K_BOOT.sh
+IEOF
+        fi
+    fi
 }
 
 sync_project_and_wallpapers() {

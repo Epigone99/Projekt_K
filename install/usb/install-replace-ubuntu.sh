@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 DRY_RUN=0
 SELF_TEST=0
+RESTORE_BACKUP=1
+ASSUME_YES=0
 ROOT_PART=""
 EFI_PART=""
 TARGET_USER="projectk"
@@ -107,14 +109,17 @@ while (( $# > 0 )); do
     case "$1" in
         --self-test) SELF_TEST=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --no-backup) RESTORE_BACKUP=0; shift ;;
+        --yes|-y) ASSUME_YES=1; shift ;;
         --root) ROOT_PART="${2:-}"; shift 2 ;;
         --efi) EFI_PART="${2:-}"; shift 2 ;;
         --user) TARGET_USER="${2:-projectk}"; shift 2 ;;
         --hostname) HOSTNAME_VAL="${2:-project-k}"; shift 2 ;;
         -h|--help)
             cat <<'EOF'
-Usage: install-replace-ubuntu.sh [--dry-run] [--self-test] [--root /dev/nvme0n1p2] [--efi /dev/nvme0n1p1] [--user projectk] [--hostname project-k]
-Remplace uniquement la partition Linux ext4 existante (Ubuntu) par Arch Linux + Project_K,
+Usage: install-replace-ubuntu.sh [--dry-run] [--self-test] [--no-backup] [--yes] [--root /dev/nvme0n1p2] [--efi /dev/nvme0n1p1] [--user projectk] [--hostname project-k]
+Remplace uniquement la partition Linux ext4 existante (Ubuntu) par Arch Linux + Project_K
+(Discord, KeePassXC, Zen Browser à jour + profil, Antigravity 2.0, restauration Backup_Ubuntu),
 tout en préservant intégralement la partition EFI et Windows (BitLocker/NTFS).
 EOF
             exit 0
@@ -181,9 +186,13 @@ log "  [REMPLACÉE]  $ROOT_PART (${ROOT_FSTYPE}, $(( ROOT_MIB / 1024 )) Go) -> f
 log "  [PRÉSERVÉE]  $EFI_PART (EFI vfat) -> montée sur /mnt/boot SANS formatage (Windows Boot Manager conservé)"
 log "  [PRÉSERVÉES] Toutes les autres partitions (Windows BitLocker / MSR / clé USB PROJECT_K)"
 log "  Utilisateur : $TARGET_USER | Hôte : $HOSTNAME_VAL"
+log "  Applications: Project_K + Discord + KeePassXC + Zen Browser (profil à jour) + Antigravity 2.0"
+log "  Restauration: $( (( RESTORE_BACKUP )) && echo 'Backup_Ubuntu/ activée (--keep-newer-files)' || echo 'désactivée (--no-backup)' )"
 echo ""
-read -r -p "Tape exactement 'INSTALLER PROJECT_K' pour confirmer : " CONFIRM
-[[ "$CONFIRM" == "INSTALLER PROJECT_K" ]] || die "Annulé par l'utilisateur."
+if (( ! ASSUME_YES )); then
+    read -r -p "Tape exactement 'INSTALLER PROJECT_K' pour confirmer : " CONFIRM
+    [[ "$CONFIRM" == "INSTALLER PROJECT_K" ]] || die "Annulé par l'utilisateur."
+fi
 
 # Vérification réseau basique
 if ! ping -c 1 -W 3 archlinux.org >/dev/null 2>&1; then
@@ -207,7 +216,7 @@ mkdir -p /mnt/boot
 mount "$EFI_PART" /mnt/boot
 
 log "[3/6] Installation du socle Arch Linux via pacstrap…"
-pacstrap -K /mnt base linux linux-firmware $UCODE_PKG networkmanager sudo git vim base-devel efibootmgr
+pacstrap -K /mnt base linux linux-firmware $UCODE_PKG networkmanager sudo git vim base-devel efibootmgr zstd
 
 log "[4/6] Génération fstab, locale fr_FR, utilisateur et bootloader systemd-boot…"
 genfstab -U /mnt >> /mnt/etc/fstab
@@ -228,7 +237,7 @@ cat > /etc/hosts <<'HOSTS'
 HOSTS
 systemctl enable NetworkManager
 useradd -m -G wheel -s /bin/bash '${TARGET_USER}'
-echo '${TARGET_USER} ALL=(ALL) ALL' > /etc/sudoers.d/10-wheel
+echo '${TARGET_USER} ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 bootctl --path=/boot install
 "
@@ -256,13 +265,30 @@ initrd  /initramfs-linux.img
 options root=UUID=${ROOT_UUID} rw quiet
 ENTRY
 
-log "[5/6] Copie de Projekt_K + fonds d'écran HD dans /home/${TARGET_USER}…"
-mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds"
+log "[5/6] Copie de Projekt_K, bundles (Zen 1.28b + profil + Antigravity 2.0) et fonds HD…"
+USB_ROOT="$(dirname "$REPO_ROOT")"
+mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds" "/mnt/tmp/pk_bundles"
 rsync -rt --no-owner --no-group "$REPO_ROOT/" "/mnt/home/${TARGET_USER}/Projekt_K/" || die "Échec copie Projekt_K"
-USB_WALLS="$(dirname "$REPO_ROOT")/Wallpapers"
+
+USB_WALLS="${USB_ROOT}/Wallpapers"
 if [[ -d "$USB_WALLS" ]]; then
     cp -rn "$USB_WALLS"/. "/mnt/home/${TARGET_USER}/.local/share/backgrounds/" || true
 fi
+
+USB_BUNDLES="${USB_ROOT}/Bundles"
+if [[ -d "$USB_BUNDLES" ]]; then
+    for bfile in zen-latest.tar.xz zen-user-profile.tar.zst antigravity-2.0.tar.zst; do
+        if [[ -f "${USB_BUNDLES}/${bfile}" ]]; then
+            cp -f "${USB_BUNDLES}/${bfile}" "/mnt/tmp/pk_bundles/${bfile}"
+        fi
+    done
+    if [[ -f /mnt/tmp/pk_bundles/zen-user-profile.tar.zst ]]; then
+        mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile"
+        tar --zstd -C "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" -xf /mnt/tmp/pk_bundles/zen-user-profile.tar.zst
+        log "  -> Profil Zen Browser live préparé dans Projekt_K/zen-custom/user-profile/"
+    fi
+fi
+
 arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || die "Échec chown home"
 if [[ ! -d "/mnt/home/${TARGET_USER}/Projekt_K/.git" ]]; then
     arch-chroot /mnt su - "$TARGET_USER" -c "git -C ~/Projekt_K init -b main && git -C ~/Projekt_K remote add origin git@github.com:Epigone99/Projekt_K.git" || true
@@ -271,5 +297,25 @@ fi
 log "[6/6] Déploiement complet de Project_K (bootstrap-arch.sh --mode normal)…"
 arch-chroot /mnt su - "$TARGET_USER" -c "cd ~/Projekt_K && bash install/arch/bootstrap-arch.sh --mode normal"
 
+# Nettoyage des bundles et copie tampon du profil Zen (déjà déployé dans ~/.zen/project_k.default)
+rm -rf /mnt/tmp/pk_bundles "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" 2>/dev/null || true
+
+# Restauration automatique sécurisée de Backup_Ubuntu (--keep-newer-files)
+USB_BACKUP="${USB_ROOT}/Backup_Ubuntu"
+if (( RESTORE_BACKUP )) && [[ -f "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" ]]; then
+    log "Restauration automatique des fichiers personnels depuis Backup_Ubuntu/ (--keep-newer-files)…"
+    bash "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" --target "/mnt/home/${TARGET_USER}" || log "AVERTISSEMENT : restauration Backup_Ubuntu incomplète (relance manuellement RESTAURER_SAUVEGARDE.sh)."
+    for bin_p in "/mnt/home/${TARGET_USER}/.local/bin/antigravity-desktop" "/mnt/home/${TARGET_USER}/.local/bin/agy" "/mnt/home/${TARGET_USER}/.local/bin/agy-free"; do
+        [[ -f "$bin_p" ]] && chmod 755 "$bin_p" || true
+    done
+    arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || true
+fi
+
+sync
+umount -R /mnt 2>/dev/null || true
 log "Installation terminée ! Windows Boot Manager et l'ESP $EFI_PART ont été préservés."
-log "Exécute : umount -R /mnt && reboot  (puis retire la clé USB)."
+log "  -> Inclus : Arch Linux + Hyprland + Project_K + Discord + KeePassXC + Zen Browser (profil à jour) + Antigravity 2.0."
+if [[ -t 0 ]]; then
+    read -r -p "Retire la clé USB et appuie sur Entrée pour redémarrer (ou Ctrl+C pour rester en live)… " _r || true
+    reboot
+fi
