@@ -181,6 +181,11 @@ if ! is_allowed_root_target "$ROOT_FSTYPE" "$ROOT_MIB" "$ROOT_PARTTYPE" "$ROOT_M
     die "REFUS DE SÉCURITÉ : $ROOT_PART (fstype=${ROOT_FSTYPE:-?}, ${ROOT_MIB} MiB, mnt=${ROOT_MNT:-none}, label=${ROOT_LABEL:-none}) ne peut pas être formatée."
 fi
 
+if [[ -f "$SCRIPT_DIR/pk-progress.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/pk-progress.sh"
+fi
+
 log "═══ PLAN D'INSTALLATION PROJECT_K ═══"
 log "  [REMPLACÉE]  $ROOT_PART (${ROOT_FSTYPE}, $(( ROOT_MIB / 1024 )) Go) -> formatée ext4 (PROJECT_K_ROOT)"
 log "  [PRÉSERVÉE]  $EFI_PART (EFI vfat) -> montée sur /mnt/boot SANS formatage (Windows Boot Manager conservé)"
@@ -192,6 +197,28 @@ echo ""
 if (( ! ASSUME_YES )); then
     read -r -p "Tape exactement 'INSTALLER PROJECT_K' pour confirmer : " CONFIRM
     [[ "$CONFIRM" == "INSTALLER PROJECT_K" ]] || die "Annulé par l'utilisateur."
+fi
+
+# Saisie anticipée du mot de passe (avant la barre de progression) pour une installation 100 % autonome
+USER_PASS=""
+if [[ -t 0 && -z "${PK_TARGET_PASSWORD:-}" ]]; then
+    while true; do
+        read -rs -p "Choisis le mot de passe pour '${TARGET_USER}' : " USER_PASS
+        echo ""
+        read -rs -p "Confirme le mot de passe pour '${TARGET_USER}' : " USER_PASS2
+        echo ""
+        if [[ -z "$USER_PASS" ]]; then
+            echo "Le mot de passe ne peut pas être vide."
+        elif [[ "$USER_PASS" != "$USER_PASS2" ]]; then
+            echo "Les mots de passe ne correspondent pas, réessaie."
+        else
+            unset USER_PASS2
+            break
+        fi
+    done
+elif [[ -n "${PK_TARGET_PASSWORD:-}" ]]; then
+    USER_PASS="$PK_TARGET_PASSWORD"
+    unset PK_TARGET_PASSWORD
 fi
 
 # Vérification réseau basique
@@ -207,21 +234,25 @@ elif grep -qi "genuineintel" /proc/cpuinfo; then
     UCODE_PKG="intel-ucode"
 fi
 
-log "[1/6] Formatage de $ROOT_PART en ext4 (PROJECT_K_ROOT)…"
-mkfs.ext4 -F -L PROJECT_K_ROOT "$ROOT_PART"
+USB_ROOT="$(dirname "$REPO_ROOT")"
+USB_WALLS="${USB_ROOT}/Wallpapers"
+USB_BUNDLES="${USB_ROOT}/Bundles"
+USB_BACKUP="${USB_ROOT}/Backup_Ubuntu"
 
-log "[2/6] Montage de /mnt et de l'ESP existante $EFI_PART -> /mnt/boot (sans formatage)…"
-mount "$ROOT_PART" /mnt
-mkdir -p /mnt/boot
-mount "$EFI_PART" /mnt/boot
+_inst_step_1_fs() {
+    mkfs.ext4 -F -L PROJECT_K_ROOT "$ROOT_PART"
+    mount "$ROOT_PART" /mnt
+    mkdir -p /mnt/boot
+    mount "$EFI_PART" /mnt/boot
+}
 
-log "[3/6] Installation du socle Arch Linux via pacstrap…"
-pacstrap -K /mnt base linux linux-firmware $UCODE_PKG networkmanager sudo git vim base-devel efibootmgr zstd
+_inst_step_2_pacstrap() {
+    pacstrap -K /mnt base linux linux-firmware $UCODE_PKG networkmanager sudo git vim base-devel efibootmgr zstd
+}
 
-log "[4/6] Génération fstab, locale fr_FR, utilisateur et bootloader systemd-boot…"
-genfstab -U /mnt >> /mnt/etc/fstab
-
-arch-chroot /mnt /bin/bash -euo pipefail -c "
+_inst_step_3_system() {
+    genfstab -U /mnt >> /mnt/etc/fstab
+    arch-chroot /mnt /bin/bash -euo pipefail -c "
 ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime
 hwclock --systohc
 sed -i 's/^#fr_FR.UTF-8 UTF-8/fr_FR.UTF-8 UTF-8/' /etc/locale.gen
@@ -241,80 +272,102 @@ echo '${TARGET_USER} ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
 bootctl --path=/boot install
 "
-
-log "Définis maintenant le mot de passe pour ${TARGET_USER} :"
-arch-chroot /mnt passwd "$TARGET_USER"
-
-ROOT_UUID="$(blkid -s UUID -o value "$ROOT_PART")"
-UCODE_LINE=""
-if [[ -n "$UCODE_PKG" ]]; then
-    UCODE_LINE="initrd  /${UCODE_PKG}.img"
-fi
-mkdir -p /mnt/boot/loader/entries
-cat > /mnt/boot/loader/loader.conf <<'LOADER'
+    local root_uuid ucode_line=""
+    root_uuid="$(blkid -s UUID -o value "$ROOT_PART")"
+    [[ -n "$UCODE_PKG" ]] && ucode_line="initrd  /${UCODE_PKG}.img"
+    mkdir -p /mnt/boot/loader/entries
+    cat > /mnt/boot/loader/loader.conf <<'LOADER'
 default  project-k.conf
 timeout  4
 console-mode max
 editor   no
 LOADER
-cat > /mnt/boot/loader/entries/project-k.conf <<ENTRY
+    cat > /mnt/boot/loader/entries/project-k.conf <<ENTRY
 title   Project_K (Arch Linux + Hyprland)
 linux   /vmlinuz-linux
-${UCODE_LINE}
+${ucode_line}
 initrd  /initramfs-linux.img
-options root=UUID=${ROOT_UUID} rw quiet
+options root=UUID=${root_uuid} rw quiet
 ENTRY
+}
 
-log "[5/6] Copie de Projekt_K, bundles (Zen 1.28b + profil + Antigravity 2.0) et fonds HD…"
-USB_ROOT="$(dirname "$REPO_ROOT")"
-mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds" "/mnt/tmp/pk_bundles"
-rsync -rt --no-owner --no-group "$REPO_ROOT/" "/mnt/home/${TARGET_USER}/Projekt_K/" || die "Échec copie Projekt_K"
-
-USB_WALLS="${USB_ROOT}/Wallpapers"
-if [[ -d "$USB_WALLS" ]]; then
-    cp -rn "$USB_WALLS"/. "/mnt/home/${TARGET_USER}/.local/share/backgrounds/" || true
-fi
-
-USB_BUNDLES="${USB_ROOT}/Bundles"
-if [[ -d "$USB_BUNDLES" ]]; then
-    for bfile in zen-latest.tar.xz zen-user-profile.tar.zst antigravity-2.0.tar.zst; do
-        if [[ -f "${USB_BUNDLES}/${bfile}" ]]; then
-            cp -f "${USB_BUNDLES}/${bfile}" "/mnt/tmp/pk_bundles/${bfile}"
-        fi
-    done
-    if [[ -f /mnt/tmp/pk_bundles/zen-user-profile.tar.zst ]]; then
-        mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile"
-        tar --zstd -C "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" -xf /mnt/tmp/pk_bundles/zen-user-profile.tar.zst
-        log "  -> Profil Zen Browser live préparé dans Projekt_K/zen-custom/user-profile/"
+_inst_step_4_copy() {
+    mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds" "/mnt/tmp/pk_bundles"
+    rsync -rt --no-owner --no-group "$REPO_ROOT/" "/mnt/home/${TARGET_USER}/Projekt_K/" || return 1
+    if [[ -d "$USB_WALLS" ]]; then
+        cp -rn "$USB_WALLS"/. "/mnt/home/${TARGET_USER}/.local/share/backgrounds/" || true
     fi
-fi
+    if [[ -d "$USB_BUNDLES" ]]; then
+        for bfile in zen-latest.tar.xz zen-user-profile.tar.zst antigravity-2.0.tar.zst; do
+            if [[ -f "${USB_BUNDLES}/${bfile}" ]]; then
+                cp -f "${USB_BUNDLES}/${bfile}" "/mnt/tmp/pk_bundles/${bfile}"
+            fi
+        done
+        if [[ -f /mnt/tmp/pk_bundles/zen-user-profile.tar.zst ]]; then
+            mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile"
+            tar --zstd -C "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" -xf /mnt/tmp/pk_bundles/zen-user-profile.tar.zst
+        fi
+    fi
+    arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || return 1
+    if [[ ! -d "/mnt/home/${TARGET_USER}/Projekt_K/.git" ]]; then
+        arch-chroot /mnt su - "$TARGET_USER" -c "git -C ~/Projekt_K init -b main && git -C ~/Projekt_K remote add origin git@github.com:Epigone99/Projekt_K.git" || true
+    fi
+}
 
-arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || die "Échec chown home"
-if [[ ! -d "/mnt/home/${TARGET_USER}/Projekt_K/.git" ]]; then
-    arch-chroot /mnt su - "$TARGET_USER" -c "git -C ~/Projekt_K init -b main && git -C ~/Projekt_K remote add origin git@github.com:Epigone99/Projekt_K.git" || true
-fi
+_inst_step_5_bootstrap() {
+    arch-chroot /mnt env PK_STATUS_FILE=/tmp/pk-bootstrap.status su - "$TARGET_USER" -c "cd ~/Projekt_K && PK_STATUS_FILE=/tmp/pk-bootstrap.status bash install/arch/bootstrap-arch.sh --mode normal"
+}
 
-log "[6/6] Déploiement complet de Project_K (bootstrap-arch.sh --mode normal)…"
-arch-chroot /mnt su - "$TARGET_USER" -c "cd ~/Projekt_K && bash install/arch/bootstrap-arch.sh --mode normal"
+_inst_step_6_restore() {
+    rm -rf /mnt/tmp/pk_bundles "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" 2>/dev/null || true
+    if (( RESTORE_BACKUP )) && [[ -f "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" ]]; then
+        bash "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" --target "/mnt/home/${TARGET_USER}" || echo "AVERTISSEMENT : restauration Backup_Ubuntu incomplète."
+    fi
+}
 
-# Nettoyage des bundles et copie tampon du profil Zen (déjà déployé dans ~/.zen/project_k.default)
-rm -rf /mnt/tmp/pk_bundles "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" 2>/dev/null || true
-
-# Restauration automatique sécurisée de Backup_Ubuntu (--keep-newer-files)
-USB_BACKUP="${USB_ROOT}/Backup_Ubuntu"
-if (( RESTORE_BACKUP )) && [[ -f "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" ]]; then
-    log "Restauration automatique des fichiers personnels depuis Backup_Ubuntu/ (--keep-newer-files)…"
-    bash "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" --target "/mnt/home/${TARGET_USER}" || log "AVERTISSEMENT : restauration Backup_Ubuntu incomplète (relance manuellement RESTAURER_SAUVEGARDE.sh)."
+_inst_step_7_finalize() {
     for bin_p in "/mnt/home/${TARGET_USER}/.local/bin/antigravity-desktop" "/mnt/home/${TARGET_USER}/.local/bin/agy" "/mnt/home/${TARGET_USER}/.local/bin/agy-free"; do
         [[ -f "$bin_p" ]] && chmod 755 "$bin_p" || true
     done
     arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || true
+    rm -f /mnt/tmp/pk-bootstrap.status 2>/dev/null || true
+    sync
+    umount -R /mnt 2>/dev/null || true
+}
+
+PK_STATUS_FILE="/mnt/tmp/pk-bootstrap.status"
+export PK_STATUS_FILE
+if declare -F pk_progress_init >/dev/null 2>&1; then
+    pk_progress_init 450 "PROJECT_K // INSTALLATION BARE-METAL (UBUNTU -> ARCH)" /tmp/pk-install.log
+    pk_run_step  0  5   5 1 7 "Formatage ext4 (nvme0n1p2) & montage EFI (préservée)" -- _inst_step_1_fs || die "Échec étape 1 (voir /tmp/pk-install.log)"
+    pk_run_step  5 24  75 2 7 "Installation du socle Arch Linux (pacstrap)" -- _inst_step_2_pacstrap || die "Échec étape 2 (voir /tmp/pk-install.log)"
+    pk_run_step 24 30  20 3 7 "Configuration système, AZERTY & bootloader systemd-boot" -- _inst_step_3_system || die "Échec étape 3 (voir /tmp/pk-install.log)"
+    # Application sécurisée du mot de passe (jamais journalisé dans /tmp/pk-install.log)
+    if [[ -n "$USER_PASS" ]]; then
+        printf '%s:%s\n' "$TARGET_USER" "$USER_PASS" | arch-chroot /mnt chpasswd
+        unset USER_PASS
+    fi
+    pk_run_step 30 38  35 4 7 "Copie Projekt_K, fonds HD & bundles Zen / Antigravity" -- _inst_step_4_copy || die "Échec étape 4 (voir /tmp/pk-install.log)"
+    pk_run_step 38 84 185 5 7 "Hyprland, Radeon 610M, Discord, KeePassXC, Zen & Agy" -- _inst_step_5_bootstrap || die "Échec étape 5 (voir /tmp/pk-install.log)"
+    pk_run_step 84 97 120 6 7 "Restauration automatique Backup_Ubuntu (6,2 Go)" -- _inst_step_6_restore || true
+    pk_run_step 97 100 10 7 7 "Permissions finales, sync disque & démontage propre" -- _inst_step_7_finalize || true
+else
+    _inst_step_1_fs
+    _inst_step_2_pacstrap
+    _inst_step_3_system
+    if [[ -n "$USER_PASS" ]]; then
+        printf '%s:%s\n' "$TARGET_USER" "$USER_PASS" | arch-chroot /mnt chpasswd
+        unset USER_PASS
+    fi
+    _inst_step_4_copy
+    _inst_step_5_bootstrap
+    _inst_step_6_restore
+    _inst_step_7_finalize
 fi
 
-sync
-umount -R /mnt 2>/dev/null || true
+echo ""
 log "Installation terminée ! Windows Boot Manager et l'ESP $EFI_PART ont été préservés."
-log "  -> Inclus : Arch Linux + Hyprland + Project_K + Discord + KeePassXC + Zen Browser (profil à jour) + Antigravity 2.0."
+log "  -> Inclus : Arch Linux + Hyprland + AMD Radeon 610M + Project_K + Discord + KeePassXC + Zen Browser (profil à jour) + Antigravity 2.0."
 if [[ -t 0 ]]; then
     read -r -p "Retire la clé USB et appuie sur Entrée pour redémarrer (ou Ctrl+C pour rester en live)… " _r || true
     reboot

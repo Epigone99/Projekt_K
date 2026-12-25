@@ -166,39 +166,111 @@ EOF
 #!/usr/bin/env bash
 set -uo pipefail
 loadkeys fr 2>/dev/null || true
-clear
-echo "══════════════════════════════════════════════════════════════════════"
-echo "  PROJECT_K — INSTALLATION 1-CLIC (Remplace Ubuntu, préserve Windows)"
-echo "══════════════════════════════════════════════════════════════════════"
+clear || true
+cat <<'BANNER'
+╔══════════════════════════════════════════════════════════════════════╗
+║   PROJECT_K // INSTALLATION 1-CLIC (Remplace Ubuntu, garde Windows)  ║
+║   Clavier : AZERTY (fr) · Progression + ETA affichés pendant tout    ║
+╚══════════════════════════════════════════════════════════════════════╝
+BANNER
+echo ""
 
 check_net() {
     curl -fsI --max-time 4 https://archlinux.org >/dev/null 2>&1 || ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1
 }
 
-if ! check_net; then
-    echo ""
-    echo "[réseau] Connexion Internet non détectée — configuration Wi-Fi :"
-    while ! check_net; do
-        echo "Cartes Wi-Fi détectées :"
-        iwctl device list 2>/dev/null || true
-        WIFI_DEV="$(iwctl device list 2>/dev/null | awk '/station/{print $1; exit}' || true)"
-        [[ -n "$WIFI_DEV" ]] || WIFI_DEV="wlan0"
-        iwctl station "$WIFI_DEV" scan 2>/dev/null || true
-        sleep 2
-        iwctl station "$WIFI_DEV" get-networks 2>/dev/null || true
-        echo ""
-        read -r -p "Nom du réseau Wi-Fi (SSID, ou Entrée pour retester Ethernet) : " WIFI_SSID || true
-        if [[ -n "$WIFI_SSID" ]]; then
-            read -r -s -p "Mot de passe Wi-Fi pour '$WIFI_SSID' : " WIFI_PASS || true
-            echo ""
-            iwctl --passphrase "$WIFI_PASS" station "$WIFI_DEV" connect "$WIFI_SSID" || true
-            sleep 3
-        fi
-        check_net || echo "[réseau] Toujours hors-ligne, nouvel essai..."
+# Attendre jusqu'à 8s que iwd et le contrôleur Wi-Fi (ex. Realtek rtw88_8821ce) soient initialisés
+for _w in $(seq 1 8); do
+    if compgen -G "/sys/class/net/wl*" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+
+connect_wifi_wizard() {
+    local wlan_dev=""
+    for d in /sys/class/net/wl*; do
+        [[ -e "$d" ]] && { wlan_dev="$(basename "$d")"; break; }
     done
-fi
+    if [[ -z "$wlan_dev" ]]; then
+        echo "Aucune carte Wi-Fi détectée. Branche Ethernet ou un partage USB Android/iPhone,"
+        read -r -p "puis appuie sur Entrée pour réessayer... " _ || true
+        return
+    fi
+    rfkill unblock wifi 2>/dev/null || true
+    ip link set "$wlan_dev" up 2>/dev/null || true
+    echo ""
+    echo "[réseau] Scan des réseaux Wi-Fi sur ${wlan_dev}..."
+    iwctl station "$wlan_dev" scan 2>/dev/null || true
+    sleep 2.5
+    mapfile -t ssids < <(
+        iwctl station "$wlan_dev" get-networks 2>/dev/null \
+        | sed 's/\x1b\[[0-9;]*m//g' \
+        | awk 'NR>4 && NF>0 {
+            line=$0
+            sub(/^[[:space:]>*]+/, "", line)
+            sub(/[[:space:]]+(psk|open|8021x)[[:space:]].*$/, "", line)
+            if (length(line) > 0 && line !~ /^---/) print line
+        }'
+    )
+    local wpick="M" target_ssid="" wifi_pw="" show_pw="n"
+    if (( ${#ssids[@]} > 0 )); then
+        echo "Réseaux Wi-Fi disponibles :"
+        local idx=1
+        for s in "${ssids[@]}"; do
+            printf "  [%d] %s\n" "$idx" "$s"
+            idx=$((idx + 1))
+        done
+        echo "  [M] Saisir le nom du Wi-Fi manuellement"
+        echo "  [R] Rescanner"
+        read -r -p "Choix [1-${#ssids[@]} / M / R] : " wpick || wpick="M"
+    fi
+    [[ "${wpick^^}" == "R" ]] && return
+    if [[ "${wpick^^}" == "M" || ! "$wpick" =~ ^[0-9]+$ ]]; then
+        read -r -p "Nom exact du réseau Wi-Fi (SSID) : " target_ssid || target_ssid=""
+    else
+        local arr_i=$((wpick - 1))
+        (( arr_i >= 0 && arr_i < ${#ssids[@]} )) && target_ssid="${ssids[$arr_i]}"
+    fi
+    [[ -z "$target_ssid" ]] && return
+    read -r -p "Afficher le mot de passe pendant la saisie ? [o/N] : " show_pw || show_pw="n"
+    if [[ "${show_pw,,}" == "o" || "${show_pw,,}" == "y" ]]; then
+        read -r -p "Mot de passe Wi-Fi pour « ${target_ssid} » : " wifi_pw || wifi_pw=""
+    else
+        read -rs -p "Mot de passe Wi-Fi pour « ${target_ssid} » (invisible) : " wifi_pw || wifi_pw=""
+        echo ""
+    fi
+    echo "[réseau] Connexion à « ${target_ssid} »..."
+    if [[ -n "$wifi_pw" ]]; then
+        iwctl --passphrase "$wifi_pw" station "$wlan_dev" connect "$target_ssid" || true
+    else
+        iwctl station "$wlan_dev" connect "$target_ssid" || true
+    fi
+    sleep 4
+}
+
+while ! check_net; do
+    echo ""
+    echo "[réseau] Pas d'accès Internet détecté (requis pour installer Arch Linux)."
+    echo "  [1] Se connecter en Wi-Fi (assistant guidé)      [défaut]"
+    echo "  [2] Retester Ethernet / partage USB"
+    echo "  [3] Ouvrir le terminal TTY"
+    read -r -p "Ton choix [1-3] : " net_c || net_c="1"
+    case "${net_c:-1}" in
+        2|é) sleep 2 ;;
+        3|\") exit 0 ;;
+        *) connect_wifi_wizard ;;
+    esac
+done
 echo "[réseau] Connexion Internet OK !"
-exec bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh "$@"
+echo ""
+if ! bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh "$@"; then
+    rc=$?
+    echo ""
+    echo "L'installateur s'est arrêté (code=${rc}). Journal : /tmp/pk-install.log"
+    read -r -p "Appuie sur Entrée pour ouvrir le shell TTY… " _ || true
+    exit "$rc"
+fi
 EOF
 
     # Mettre à jour le menu systemd-boot avec l'entrée d'installation 1-clic (fonctionne aussi en --sync-only)

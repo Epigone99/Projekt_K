@@ -187,6 +187,20 @@ connect_wifi_wizard() {
     sleep 4
 }
 
+# Chargement de la barre de progression & estimation ETA
+if [[ -f "$SRC/install/usb/pk-progress.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SRC/install/usb/pk-progress.sh"
+fi
+
+# Attendre jusqu'à 8s que iwd et le contrôleur Wi-Fi (ex. Realtek rtw88_8821ce) soient prêts
+for _w in $(seq 1 8); do
+    if compgen -G "/sys/class/net/wl*" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+
 while ! check_net; do
     echo ""
     echo "Pas d'accès Internet détecté (requis pour télécharger les paquets Live)."
@@ -203,33 +217,40 @@ while ! check_net; do
 done
 echo "  -> Connexion Internet active !"
 
-# ─── INSTALLATION EN RAM & DÉMARRAGE ──────────────────────────────────
-echo ""
-echo "══════════════════════════════════════════════════════════════════════"
-echo " Préparation de Project_K en RAM (ton disque dur n'est pas touché)..."
-echo "══════════════════════════════════════════════════════════════════════"
-
+# ─── INSTALLATION EN RAM & DÉMARRAGE (AVEC PROGRESSION + ETA) ─────────
 mount -o remount,size=80% /run/archiso/cowspace 2>/dev/null || true
 
-echo "[1/5] Attente de l'initialisation des clés Arch Linux (pacman-init)..."
-for _ in $(seq 1 45); do
-    if [[ -d /etc/pacman.d/gnupg/private-keys-v1.d ]]; then
-        if ! systemctl is-active --quiet pacman-init.service 2>/dev/null || systemctl is-active --quiet multi-user.target 2>/dev/null; then
-            pacman-key --list-keys >/dev/null 2>&1 && break
-        fi
-    fi
-    sleep 2
-done
-pacman-key --init >/dev/null 2>&1 || true
-pacman-key --populate archlinux >/dev/null 2>&1 || true
-
-echo "[2/5] Téléchargement et installation des composants en RAM..."
-pacman -Sy --noconfirm --needed archlinux-keyring || true
-
-if [[ "$PK_EDITION" == "server" ]]; then
-    pacman -S --noconfirm --needed \
-        python neovim ripgrep fd git rsync curl keepassxc rclone networkmanager
+_live_has_prog=0
+if declare -F pk_progress_init >/dev/null 2>&1; then
+    _live_has_prog=1
+    pk_progress_init 180 "PROJECT_K // DÉMARRAGE LIVE OS (100% EN RAM)" /tmp/pk-live-boot.log
 else
+    echo ""
+    echo "══════════════════════════════════════════════════════════════════════"
+    echo " Préparation de Project_K en RAM (ton disque dur n'est pas touché)..."
+    echo "══════════════════════════════════════════════════════════════════════"
+fi
+
+_live_step_keyring() {
+    for _ in $(seq 1 45); do
+        if [[ -d /etc/pacman.d/gnupg/private-keys-v1.d ]]; then
+            if ! systemctl is-active --quiet pacman-init.service 2>/dev/null || systemctl is-active --quiet multi-user.target 2>/dev/null; then
+                pacman-key --list-keys >/dev/null 2>&1 && break
+            fi
+        fi
+        sleep 2
+    done
+    pacman-key --init >/dev/null 2>&1 || true
+    pacman-key --populate archlinux >/dev/null 2>&1 || true
+    pacman -Sy --noconfirm --needed archlinux-keyring || true
+}
+
+_live_step_pkgs() {
+    if [[ "$PK_EDITION" == "server" ]]; then
+        pacman -Syu --noconfirm --ignore linux,linux-firmware,linux-headers --needed \
+            python neovim ripgrep fd git rsync curl keepassxc rclone networkmanager
+        return $?
+    fi
     PKGS=(
         hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
         kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa
@@ -238,12 +259,37 @@ else
         python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip
         webp-pixbuf-loader swaybg
         gtk3 gtk-layer-shell webkit2gtk-4.1 vte3
+        polkit nss nspr at-spi2-core libcups libdrm libxcomposite libxdamage libxrandr libxkbcommon alsa-lib libsecret
         gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad
         neovim ripgrep fd keepassxc rclone git rsync curl zstd ttf-jetbrains-mono ttf-dejavu
-        mesa vulkan-icd-loader gcc pkgconf mpv
+        mesa vulkan-icd-loader vulkan-radeon gcc pkgconf mpv
     )
     [[ "$INSTALL_EXTRA_APPS" == "1" ]] && PKGS+=(discord)
-    pacman -S --noconfirm --needed "${PKGS[@]}"
+    if ! pacman -Syu --noconfirm --ignore linux,linux-firmware,linux-headers --needed "${PKGS[@]}"; then
+        echo "[live] Nouvel essai pacman (synchronisation miroir)..."
+        pacman -Syu --noconfirm --ignore linux,linux-firmware,linux-headers --needed "${PKGS[@]}" || return 1
+    fi
+    if ! command -v Hyprland >/dev/null 2>&1 && ! command -v start-hyprland >/dev/null 2>&1; then
+        echo "ERREUR : binaire Hyprland introuvable après pacman." >&2
+        return 1
+    fi
+    return 0
+}
+
+if (( _live_has_prog )); then
+    pk_run_step 0 10 18 1 5 "Initialisation des clés Arch (pacman-init)" -- _live_step_keyring || true
+    if ! pk_run_step 10 58 85 2 5 "Paquets Wayland, Hyprland, AMD Radeon 610M & Discord" -- _live_step_pkgs; then
+        echo ""
+        echo "Échec de l'installation des paquets graphiques. Consulte /tmp/pk-live-boot.log."
+        read -r -p "Appuie sur Entrée pour ouvrir le shell TTY de dépannage… " _ || true
+        exit 1
+    fi
+else
+    _live_step_keyring
+    _live_step_pkgs || { echo "Échec pacman (Hyprland)."; exit 1; }
+fi
+
+if [[ "$PK_EDITION" != "server" ]]; then
 
     USB_ROOT_LIVE="$(dirname "$SRC")"
     if [[ "$INSTALL_EXTRA_APPS" == "1" && ! -x /opt/zen-browser/zen ]]; then
@@ -311,61 +357,48 @@ echo "${PK_USER}:pk" | chpasswd
 echo "${PK_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/99-${PK_USER}"
 chmod 440 "/etc/sudoers.d/99-${PK_USER}"
 
-echo "[4/5] Déploiement de Project_K et de tes configurations..."
-rm -rf "/home/${PK_USER}/Project_k"
-mkdir -p "/home/${PK_USER}/Project_k"
-if command -v rsync >/dev/null 2>&1; then
-    rsync -a --exclude=refs --exclude=.agents --exclude=.super_swarm --exclude=__pycache__ --exclude=native/bin "$SRC/" "/home/${PK_USER}/Project_k/"
-else
-    cp -a "$SRC/." "/home/${PK_USER}/Project_k/"
-fi
+_live_step_zen_agy() {
+    # Copier le dépôt et lier les fonds HD
+    rm -rf "/home/${PK_USER}/Project_k"
+    mkdir -p "/home/${PK_USER}/Project_k"
+    if command -v rsync >/dev/null 2>&1; then
+        rsync -a --exclude=refs --exclude=.agents --exclude=.super_swarm --exclude=__pycache__ --exclude=native/bin "$SRC/" "/home/${PK_USER}/Project_k/"
+    else
+        cp -a "$SRC/." "/home/${PK_USER}/Project_k/"
+    fi
 
-# Importer les fonds d'écran HD de la clé USB via liens symboliques (économise ~28 Mo de RAM tmpfs)
-USB_WALL="$(dirname "$SRC")/Wallpapers"
-if [[ -d "$USB_WALL" ]]; then
-    echo "  -> Liaison des fonds d'écran HD depuis la clé USB..."
-    mkdir -p "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images"
-    for _wf in "$USB_WALL"/*; do
-        [[ -f "$_wf" ]] || continue
-        ln -sfn "$_wf" "/home/${PK_USER}/.local/share/backgrounds/$(basename "$_wf")" 2>/dev/null || cp -a "$_wf" "/home/${PK_USER}/.local/share/backgrounds/"
-    done
-    ln -sfn "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images/Wallpapers"
-fi
+    USB_WALL="$(dirname "$SRC")/Wallpapers"
+    if [[ -d "$USB_WALL" ]]; then
+        mkdir -p "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images"
+        for _wf in "$USB_WALL"/*; do
+            [[ -f "$_wf" ]] || continue
+            ln -sfn "$_wf" "/home/${PK_USER}/.local/share/backgrounds/$(basename "$_wf")" 2>/dev/null || cp -a "$_wf" "/home/${PK_USER}/.local/share/backgrounds/"
+        done
+        ln -sfn "/home/${PK_USER}/.local/share/backgrounds" "/home/${PK_USER}/Images/Wallpapers"
+    fi
 
-# Appliquer la disposition clavier choisie à Hyprland
-sed -i "s/kb_layout = \"fr\"/kb_layout = \"${HYPR_KB}\"/" "/home/${PK_USER}/Project_k/overlay-os/hyprland.lua" 2>/dev/null || true
-sed -i "s/kb_layout = fr/kb_layout = ${HYPR_KB}/" "/home/${PK_USER}/Project_k/overlay-os/hyprland.conf" 2>/dev/null || true
+    sed -i "s/kb_layout = \"fr\"/kb_layout = \"${HYPR_KB}\"/" "/home/${PK_USER}/Project_k/overlay-os/hyprland.lua" 2>/dev/null || true
+    sed -i "s/kb_layout = fr/kb_layout = ${HYPR_KB}/" "/home/${PK_USER}/Project_k/overlay-os/hyprland.conf" 2>/dev/null || true
 
-chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}"
-if [[ "$PK_EDITION" == "normal" && -f "/home/${PK_USER}/Project_k/native/build.sh" ]]; then
-    echo "  -> Compilation des moteurs natifs (pk-shelld, pk-walld, pk-fx, pk-sysinfo)..."
-    su - "$PK_USER" -c 'cd ~/Project_k && bash ./native/build.sh' || true
-    # Libérer gcc et pkgconf devenus inutiles en tmpfs RAM (~310 Mo économisés sur Live USB)
-    pacman -Rdd --noconfirm gcc pkgconf 2>/dev/null || true
-fi
-# Préparer le profil Zen live depuis Bundles/ (supprimé ensuite pour économiser la RAM)
-USB_BUNDLES_LIVE="$(dirname "$SRC")/Bundles"
-if [[ -f "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" ]]; then
-    echo "  -> Extraction du profil Zen Browser à jour depuis la clé USB..."
-    mkdir -p "/home/${PK_USER}/Project_k/zen-custom/user-profile"
-    tar --zstd -C "/home/${PK_USER}/Project_k/zen-custom/user-profile" -xf "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" || true
-    chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/Project_k/zen-custom/user-profile" || true
-fi
+    USB_BUNDLES_LIVE="$(dirname "$SRC")/Bundles"
+    if [[ -f "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" ]]; then
+        mkdir -p "/home/${PK_USER}/Project_k/zen-custom/user-profile"
+        tar --zstd -C "/home/${PK_USER}/Project_k/zen-custom/user-profile" -xf "${USB_BUNDLES_LIVE}/zen-user-profile.tar.zst" || true
+        chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/Project_k/zen-custom/user-profile" || true
+    fi
 
-# Installer Antigravity 2.0 en Live si RAM disponible >= 6 Gio
-if [[ "$PK_EDITION" == "normal" && -f "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" ]]; then
-    AVAIL_MEM_KB="$(awk '/MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
-    if (( AVAIL_MEM_KB >= 6291456 )); then
-        echo "  -> Extraction d'Antigravity 2.0 (RAM suffisante)..."
-        mkdir -p "/home/${PK_USER}/.local/bin" "/home/${PK_USER}/.local/share/applications"
-        tar --zstd -C "/home/${PK_USER}" -xf "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" || true
-        cat > "/home/${PK_USER}/.local/bin/antigravity-desktop" <<'AGYEOF'
+    if [[ "$PK_EDITION" == "normal" && -f "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" ]]; then
+        AVAIL_MEM_KB="$(awk '/MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+        if (( AVAIL_MEM_KB >= 6291456 )); then
+            mkdir -p "/home/${PK_USER}/.local/bin" "/home/${PK_USER}/.local/share/applications"
+            tar --zstd -C "/home/${PK_USER}" -xf "${USB_BUNDLES_LIVE}/antigravity-2.0.tar.zst" || true
+            cat > "/home/${PK_USER}/.local/bin/antigravity-desktop" <<'AGYEOF'
 #!/usr/bin/env bash
 exec "$HOME/.local/share/antigravity-desktop/antigravity" --no-sandbox --ozone-platform-hint=auto "$@"
 AGYEOF
-        chmod 755 "/home/${PK_USER}/.local/bin/antigravity-desktop"
-        ln -sfn "/home/${PK_USER}/.local/bin/antigravity-desktop" "/home/${PK_USER}/.local/bin/antigravity"
-        cat > "/home/${PK_USER}/.local/share/applications/antigravity-desktop.desktop" <<EOF
+            chmod 755 "/home/${PK_USER}/.local/bin/antigravity-desktop"
+            ln -sfn "/home/${PK_USER}/.local/bin/antigravity-desktop" "/home/${PK_USER}/.local/bin/antigravity"
+            cat > "/home/${PK_USER}/.local/share/applications/antigravity-desktop.desktop" <<EOF
 [Desktop Entry]
 Name=Antigravity 2.0
 Comment=Google Antigravity Desktop Hub & Agent Orchestrator
@@ -375,13 +408,28 @@ Type=Application
 StartupWMClass=antigravity
 Categories=Development;Utility;
 EOF
-        chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.local" "/home/${PK_USER}/.gemini" "/home/${PK_USER}/.config/Antigravity" 2>/dev/null || true
+            chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.local" "/home/${PK_USER}/.gemini" "/home/${PK_USER}/.config/Antigravity" 2>/dev/null || true
+        fi
     fi
-fi
+    chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}"
+}
 
-su - "$PK_USER" -c 'cd ~/Project_k && bash ./install.sh --full'
-# Supprimer la copie tampon du profil Zen une fois déployée dans ~/.zen (économise ~50 Mo de RAM)
-rm -rf "/home/${PK_USER}/Project_k/zen-custom/user-profile" 2>/dev/null || true
+_live_step_deploy() {
+    if [[ "$PK_EDITION" == "normal" && -f "/home/${PK_USER}/Project_k/native/build.sh" ]]; then
+        su - "$PK_USER" -c 'cd ~/Project_k && bash ./native/build.sh' || true
+        pacman -Rdd --noconfirm gcc pkgconf 2>/dev/null || true
+    fi
+    su - "$PK_USER" -c 'cd ~/Project_k && bash ./install.sh --full'
+    rm -rf "/home/${PK_USER}/Project_k/zen-custom/user-profile" 2>/dev/null || true
+}
+
+if (( _live_has_prog )); then
+    pk_run_step 58 72 25 3 5 "Zen Browser 1.28b + profil live & Antigravity 2.0" -- _live_step_zen_agy || true
+    pk_run_step 72 90 35 4 5 "Compilation moteurs natifs C & déploiement Project_K" -- _live_step_deploy || true
+else
+    _live_step_zen_agy
+    _live_step_deploy
+fi
 
 mkdir -p "/home/${PK_USER}/.config/project_k"
 if [[ "$PK_EDITION" == "server" ]]; then
@@ -391,13 +439,78 @@ else
 fi
 chown -R "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.config"
 
+# Installer le lanceur résilient Hyprland (bascule auto .lua/.conf + journal d'erreur & menu secours)
+cat > /usr/local/bin/pk-start-hyprland <<'HYPREOF'
+#!/usr/bin/env bash
+export PATH="$HOME/.local/bin:$PATH"
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Hyprland
+export MOZ_ENABLE_WAYLAND=1
+
+LUA_CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
+CONF_CFG="$HOME/.config/project_k/overlay-os/hyprland.conf"
+LOG_FILE="/tmp/pk-hyprland.log"
+
+pick_cfg() {
+    if [[ -f "$LUA_CFG" ]] && command -v Hyprland >/dev/null 2>&1; then
+        if Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
+            echo "$LUA_CFG"
+            return 0
+        fi
+    fi
+    if [[ -f "$CONF_CFG" ]]; then
+        echo "$CONF_CFG"
+        return 0
+    fi
+    echo "$LUA_CFG"
+}
+
+run_hl() {
+    local cfg="$1"
+    local t0 dt rc=0
+    t0="$(date +%s)"
+    if command -v start-hyprland >/dev/null 2>&1; then
+        start-hyprland -- -c "$cfg" 2>&1 | tee "$LOG_FILE" || rc=${PIPESTATUS[0]}
+    elif command -v Hyprland >/dev/null 2>&1; then
+        Hyprland -c "$cfg" 2>&1 | tee "$LOG_FILE" || rc=${PIPESTATUS[0]}
+    else
+        echo "ERREUR : Hyprland introuvable." | tee "$LOG_FILE"
+        rc=127
+    fi
+    dt=$(( $(date +%s) - t0 ))
+    if (( rc == 0 && dt >= 5 )); then
+        return 0
+    fi
+    echo ""
+    echo "╔══════════════════════════════════════════════════════════════════╗"
+    echo "║  Hyprland s'est arrêté (code=${rc}, durée=${dt}s) — Diagnostic   ║"
+    echo "╚══════════════════════════════════════════════════════════════════╝"
+    tail -n 25 "$LOG_FILE" 2>/dev/null || true
+    echo ""
+    echo "  [1] Relancer avec hyprland.conf"
+    echo "  [2] Relancer avec hyprland.lua"
+    echo "  [3] Installer Project_K sur le PC (remplacer Ubuntu)"
+    echo "  [4] Ouvrir le shell TTY"
+    read -r -p "Choix [1-4] : " _hc || _hc="4"
+    case "${_hc:-4}" in
+        1) run_hl "$CONF_CFG" ;;
+        2) run_hl "$LUA_CFG" ;;
+        3) sudo bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh ;;
+        *) return "$rc" ;;
+    esac
+}
+
+run_hl "$(pick_cfg)"
+HYPREOF
+chmod 755 /usr/local/bin/pk-start-hyprland
+
 for _rc in "/home/${PK_USER}/.bashrc" "/home/${PK_USER}/.zshrc"; do
     [[ -f "$_rc" ]] || touch "$_rc"
     if ! grep -q 'PK_FETCH_SHLVL' "$_rc"; then
         cat >> "$_rc" <<'PKFETCH'
 
-# Project_K — Tarot Fastfetch
-if [[ $- == *i* && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+# Project_K — Tarot Fastfetch (pas sur tty1 avant Hyprland)
+if [[ $- == *i* && "$(tty 2>/dev/null)" != "/dev/tty1" && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
     PK_FETCH_SHLVL="$SHLVL"
     "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
 fi
@@ -414,22 +527,21 @@ if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" && "$(tty 2>/dev/null)" == 
         echo "=== PROJECT_K // MODE SERVEUR LIVE (TTY ONLY) ==="
         echo "Tape 'pkctl status' ou 'nvim' pour commencer."
     else
-        if command -v start-hyprland >/dev/null 2>&1; then
-            start-hyprland -- -c ~/.config/project_k/overlay-os/hyprland.lua || true
-        else
-            Hyprland -c ~/.config/project_k/overlay-os/hyprland.lua || true
-        fi
+        exec /usr/local/bin/pk-start-hyprland
     fi
 fi
 EOF
 chown "${PK_USER}:${PK_USER}" "/home/${PK_USER}/.bash_profile"
 
-echo "[5/5] Démarrage automatique de Project_K sur tty1..."
+if (( _live_has_prog )); then
+    pk_progress_draw 100 5 5 "Démarrage de l'interface graphique Hyprland" "Prêt !"
+    sleep 1
+fi
 mkdir -p /etc/systemd/system/getty@tty1.service.d
 cat > /etc/systemd/system/getty@tty1.service.d/autologin.conf <<EOF
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --autologin ${PK_USER} --noclear %I \$TERM
+ExecStart=-/usr/bin/agetty --noreset --noclear --autologin ${PK_USER} - \${TERM}
 EOF
 systemctl daemon-reload
 systemctl enable --now NetworkManager bluetooth 2>/dev/null || true

@@ -51,12 +51,20 @@ if [[ -z "$PK_MODE" ]]; then
     esac
 fi
 
+_pk_mark() {
+    if [[ -n "${PK_STATUS_FILE:-}" ]]; then
+        printf 'PK_PCT:%s:%s\n' "$1" "$2" > "$PK_STATUS_FILE" 2>/dev/null || true
+    fi
+}
+
+_pk_mark 40 "Activation dépôt [multilib]..."
 echo "[1/7] Activation du dépôt [multilib]..."
 if grep -qE '^\s*#\s*\[multilib\]' /etc/pacman.conf; then
     sudo sed -i '/^\s*#\s*\[multilib\]/,+1 s/^\s*#\s*//' /etc/pacman.conf
 fi
 
-echo "[2/7] Mise à jour et installation des paquets Arch (Discord, KeePassXC, Wayland, Electron)..."
+_pk_mark 43 "Installation paquets Arch, AMD Radeon 610M & Discord..."
+echo "[2/7] Mise à jour et installation des paquets Arch (Discord, KeePassXC, Wayland, AMD Radeon 610M, Electron)..."
 sudo pacman -Syu --noconfirm --needed \
     base-devel git curl rsync efibootmgr zstd \
     hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
@@ -67,10 +75,12 @@ sudo pacman -Syu --noconfirm --needed \
     python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip \
     webp-pixbuf-loader swaybg \
     gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 \
+    polkit mesa vulkan-icd-loader vulkan-radeon \
     nss nspr at-spi2-core libcups libdrm libxcomposite libxdamage libxrandr libxkbcommon alsa-lib libsecret gnome-keyring \
     gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
     mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono ttf-dejavu
 
+_pk_mark 60 "Services système & droits sudo Agent IA..."
 echo "[3/7] Activation des services système + droits sudo Agent IA Project_K..."
 if [[ -d /run/systemd/system ]]; then
     sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
@@ -80,6 +90,7 @@ fi
 echo "${TARGET_USER} ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/99-project-k-ai >/dev/null
 sudo chmod 440 /etc/sudoers.d/99-project-k-ai
 
+_pk_mark 63 "Installation Zen Browser 1.28b + yay..."
 echo "[4/7] Installation de Zen Browser (dernière version) + yay (AUR)..."
 ZEN_BUNDLE=""
 for cand in /tmp/pk_bundles/zen-latest.tar.xz /run/archiso/bootmnt/Bundles/zen-latest.tar.xz; do
@@ -142,6 +153,7 @@ if [[ ! -x /opt/zen-browser/zen ]] && ! command -v zen-browser >/dev/null 2>&1 &
     yay -S --noconfirm --needed zen-browser-bin || true
 fi
 
+_pk_mark 69 "Installation d'Antigravity 2.0..."
 echo "[5/7] Installation d'Antigravity 2.0 (si présent dans les bundles)..."
 AGY_BUNDLE=""
 for cand in /tmp/pk_bundles/antigravity-2.0.tar.zst /run/archiso/bootmnt/Bundles/antigravity-2.0.tar.zst; do
@@ -183,9 +195,11 @@ else
     echo "  -> Bundle Antigravity 2.0 absent (ignoré)."
 fi
 
+_pk_mark 74 "Compilation moteurs natifs C / Rust..."
 echo "[6/7] Compilation des binaires natifs C / Rust (pk-sysinfo, pk-wall, pk-fx, pk-walld, pkctl-fast)..."
 bash "$REPO_ROOT/native/build.sh"
 
+_pk_mark 80 "Déploiement Project_K & profil Zen live..."
 echo "[7/7] Déploiement Project_K (mode=${PK_MODE}, steam=${WITH_STEAM})..."
 bash "$REPO_ROOT/install.sh" --full --home "$TARGET_HOME"
 
@@ -253,11 +267,62 @@ if [[ "$PK_MODE" != "server" ]]; then
     sudo tee /usr/local/bin/pk-start-hyprland >/dev/null <<'HYPREOF'
 #!/usr/bin/env bash
 export PATH="$HOME/.local/bin:$PATH"
-CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
-if command -v start-hyprland >/dev/null 2>&1; then
-    exec start-hyprland -- -c "$CFG"
-fi
-exec Hyprland -c "$CFG"
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Hyprland
+export MOZ_ENABLE_WAYLAND=1
+
+LUA_CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
+CONF_CFG="$HOME/.config/project_k/overlay-os/hyprland.conf"
+LOG_FILE="/tmp/pk-hyprland.log"
+
+pick_cfg() {
+    if [[ -f "$LUA_CFG" ]] && command -v Hyprland >/dev/null 2>&1; then
+        if Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
+            echo "$LUA_CFG"
+            return 0
+        fi
+    fi
+    if [[ -f "$CONF_CFG" ]]; then
+        echo "$CONF_CFG"
+        return 0
+    fi
+    echo "$LUA_CFG"
+}
+
+run_hl() {
+    local cfg="$1"
+    local t0 dt rc=0
+    t0="$(date +%s)"
+    if command -v start-hyprland >/dev/null 2>&1; then
+        start-hyprland -- -c "$cfg" 2>&1 | tee "$LOG_FILE" || rc=${PIPESTATUS[0]}
+    elif command -v Hyprland >/dev/null 2>&1; then
+        Hyprland -c "$cfg" 2>&1 | tee "$LOG_FILE" || rc=${PIPESTATUS[0]}
+    else
+        echo "ERREUR : Hyprland introuvable." | tee "$LOG_FILE"
+        rc=127
+    fi
+    dt=$(( $(date +%s) - t0 ))
+    if (( rc == 0 && dt >= 5 )); then
+        return 0
+    fi
+    echo ""
+    echo "╔══════════════════════════════════════════════════════════════════╗"
+    echo "║  Hyprland s'est arrêté (code=${rc}, durée=${dt}s) — Diagnostic   ║"
+    echo "╚══════════════════════════════════════════════════════════════════╝"
+    tail -n 25 "$LOG_FILE" 2>/dev/null || true
+    echo ""
+    echo "  [1] Relancer avec hyprland.conf"
+    echo "  [2] Relancer avec hyprland.lua"
+    echo "  [3] Ouvrir le shell TTY"
+    read -r -p "Choix [1-3] : " _hc || _hc="3"
+    case "${_hc:-3}" in
+        1) run_hl "$CONF_CFG" ;;
+        2) run_hl "$LUA_CFG" ;;
+        *) return "$rc" ;;
+    esac
+}
+
+run_hl "$(pick_cfg)"
 HYPREOF
     sudo chmod 755 /usr/local/bin/pk-start-hyprland
 
@@ -272,6 +337,7 @@ user = "${TARGET_USER}"
 EOF
     sudo systemctl enable greetd
 fi
+_pk_mark 83 "Configuration Hyprland & greetd terminée"
 
 echo ""
 echo "Arch Linux + Project_K prêt !"
