@@ -39,9 +39,6 @@ from app.theme_engine import ThemeEngine, _hex_to_rgb  # noqa: E402
 
 
 def default_terminal_start_dir() -> Path:
-    home_sub = Path.home() / "Home"
-    if home_sub.is_dir():
-        return home_sub.resolve()
     return Path.home().resolve()
 
 
