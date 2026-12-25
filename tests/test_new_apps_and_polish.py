@@ -3915,6 +3915,89 @@ Install Reason  : Installed as a dependency for another package
             smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
             self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
 
+    def test_project_k_git_sync_script_and_settings_button(self) -> None:
+        import importlib.util
+        import shutil
+        from unittest import mock
+
+        from app.theme_engine import ThemeEngine
+
+        sync_sh = REPO_ROOT / "install" / "sync-project-k.sh"
+        self.assertTrue(sync_sh.is_file() and os.access(sync_sh, os.X_OK))
+        self.assertEqual(subprocess.run(["bash", "-n", str(sync_sh)], capture_output=True, text=True).returncode, 0)
+        st = subprocess.run(["bash", str(sync_sh), "--self-test"], capture_output=True, text=True)
+        self.assertEqual(st.returncode, 0, st.stderr + st.stdout)
+        self.assertIn("SYNC-PROJECT-K SELF-TEST OK", st.stdout)
+
+        dr = subprocess.run(["bash", str(sync_sh), "--dry-run"], capture_output=True, text=True)
+        self.assertEqual(dr.returncode, 0, dr.stderr + dr.stdout)
+        self.assertIn("DRY-RUN", dr.stdout)
+
+        # Remote Git nu isolé + clone local (zéro touche au dépôt réel / hôte)
+        bare = self.troot / "origin.git"
+        work_a = self.troot / "work_a"
+        work_b = self.troot / "work_b"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", str(bare), str(work_a)], check=True, capture_output=True)
+        for cfg_k, cfg_v in (("user.name", "TestBot"), ("user.email", "test@example.invalid")):
+            subprocess.run(["git", "-C", str(work_a), "config", cfg_k, cfg_v], check=True)
+        (work_a / "install").mkdir(parents=True, exist_ok=True)
+        (work_a / "native").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sync_sh, work_a / "install" / "sync-project-k.sh")
+        (work_a / "install.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (work_a / "native" / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (work_a / "pkctl").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(work_a), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(work_a), "commit", "-m", "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(work_a), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+        subprocess.run(["git", "clone", str(bare), str(work_b)], check=True, capture_output=True)
+        chk1 = subprocess.run(["bash", str(work_b / "install" / "sync-project-k.sh"), "--check"], capture_output=True, text=True)
+        self.assertEqual(chk1.returncode, 0, chk1.stderr + chk1.stdout)
+        self.assertTrue(chk1.stdout.startswith("UP_TO_DATE main "), chk1.stdout)
+
+        (work_a / "feature.txt").write_text("hello multi-pc\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(work_a), "add", "feature.txt"], check=True)
+        subprocess.run(["git", "-C", str(work_a), "commit", "-m", "feat: multi-pc update"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(work_a), "push", "origin", "main"], check=True, capture_output=True)
+
+        chk2 = subprocess.run(["bash", str(work_b / "install" / "sync-project-k.sh"), "--check"], capture_output=True, text=True)
+        self.assertEqual(chk2.returncode, 0, chk2.stderr + chk2.stdout)
+        self.assertTrue(chk2.stdout.startswith("BEHIND 1 main "), chk2.stdout)
+
+        # pkctl sync-os --self-test
+        env = dict(os.environ)
+        env["PROJECT_K_DRY_RUN"] = "1"
+        pr = subprocess.run([str(REPO_ROOT / "pkctl"), "sync-os", "--self-test"], capture_output=True, text=True, env=env)
+        self.assertEqual(pr.returncode, 0, pr.stderr + pr.stdout)
+        self.assertIn("SYNC-PROJECT-K SELF-TEST OK", pr.stdout)
+
+        # UI SettingsWindow onglet "system"
+        set_path = REPO_ROOT / "overlay-os" / "settings" / "pk-settings.py"
+        set_spec = importlib.util.spec_from_file_location("pk_settings_sync_test", str(set_path))
+        assert set_spec and set_spec.loader
+        set_mod = importlib.util.module_from_spec(set_spec)
+        set_spec.loader.exec_module(set_mod)
+
+        te = ThemeEngine(dry_run=True)
+        with mock.patch.dict(os.environ, {"PROJECT_K_DRY_RUN": "1"}):
+            swin = set_mod.SettingsWindow(theme_engine=te, standalone=False, initial_page="system")
+            self.addCleanup(swin.destroy)
+            swin.show_all()
+            smw, _snw = swin.get_preferred_width()
+            self.assertLessEqual(smw, 780, f"Settings width {smw} > 780 with sync card")
+            self.assertTrue(hasattr(swin, "lbl_pk_sync_status"))
+            self.assertTrue(hasattr(swin, "btn_pk_sync"))
+            self.assertTrue(hasattr(swin, "btn_pk_sync_check"))
+            swin._check_pk_git_updates_async()
+            self.assertIn("À jour avec GitHub", swin.lbl_pk_sync_status.get_text())
+
+        tofu_chars = set("\u26d3\u2728\U0001f399\U0001f4bb\U0001f4c1\U0001f4c2\U0001f4cb\U0001f4cc\U0001f507\U0001f50a\U0001f5d1\U0001f6e1📶🖥🖱🌙📡")
+        for fp in (sync_sh, set_path):
+            txt = fp.read_text(encoding="utf-8")
+            smp = [ch for ch in txt if ord(ch) > 0xFFFF or ch in tofu_chars]
+            self.assertEqual(smp, [], f"Forbidden/SMP glyph in {fp}: {smp}")
+
 
 if __name__ == "__main__":
     unittest.main()

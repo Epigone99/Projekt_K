@@ -2263,17 +2263,131 @@ class SettingsWindow(BaseMinimalViewerWindow):
         )
         c_sys.pack_start(b_upd, False, False, 0)
         page.pack_start(c_sys, False, False, 0)
+
+        c_sync = self._make_card("SYNCHRONISATION PROJECT_K (MULTI-PC)")
+        self.lbl_pk_sync_status = Gtk.Label(label="Dépôt local : vérification...", xalign=0)
+        self.lbl_pk_sync_status.set_line_wrap(True)
+        self.lbl_pk_sync_status.set_max_width_chars(52)
+        self.lbl_pk_sync_status.get_style_context().add_class("pk-muted")
+        c_sync.pack_start(self.lbl_pk_sync_status, False, False, 0)
+
+        lbl_sync_hint = Gtk.Label(
+            label="Récupère les nouveautés depuis GitHub, recompile C/Rust si besoin et recharge la session sans écraser tes réglages locaux.",
+            xalign=0,
+        )
+        lbl_sync_hint.set_line_wrap(True)
+        lbl_sync_hint.set_max_width_chars(52)
+        lbl_sync_hint.get_style_context().add_class("pk-muted")
+        c_sync.pack_start(lbl_sync_hint, False, False, 0)
+
+        sync_fb = Gtk.FlowBox()
+        sync_fb.set_selection_mode(Gtk.SelectionMode.NONE)
+        sync_fb.set_homogeneous(False)
+        sync_fb.set_column_spacing(6)
+        sync_fb.set_row_spacing(6)
+        sync_fb.set_max_children_per_line(3)
+
+        self.btn_pk_sync = Gtk.Button(label="↻ Synchroniser Project_K (Git + build)")
+        self.btn_pk_sync.get_style_context().add_class("pk-tag-active")
+        self.btn_pk_sync.connect("clicked", lambda *_: self._launch_pk_git_sync())
+        sync_fb.add(self.btn_pk_sync)
+
+        self.btn_pk_sync_check = Gtk.Button(label="Vérifier GitHub")
+        self.btn_pk_sync_check.get_style_context().add_class("pk-tag")
+        self.btn_pk_sync_check.connect("clicked", lambda *_: self._check_pk_git_updates_async())
+        sync_fb.add(self.btn_pk_sync_check)
+
+        c_sync.pack_start(sync_fb, False, False, 0)
+        page.pack_start(c_sync, False, False, 0)
         return page
+
+    def _launch_pk_git_sync(self) -> None:
+        sync_sh = PROJECT_ROOT / "install" / "sync-project-k.sh"
+        if not sync_sh.is_file():
+            self.lbl_pk_sync_status.set_text(f"Script introuvable : {sync_sh}")
+            return
+        if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+            self.lbl_pk_sync_status.set_text("DRY-RUN : synchronisation Project_K simulée.")
+            return
+        cmd = ["kitty", "-e", "bash", str(sync_sh)] if shutil.which("kitty") else ["sh", "-c", f"bash '{sync_sh}' --no-pause"]
+        try:
+            subprocess.Popen(cmd, start_new_session=True)
+            self.lbl_status.set_text("synchronisation Project_K lancée")
+        except OSError as exc:
+            self.lbl_pk_sync_status.set_text(f"Impossible de lancer la synchro : {exc}")
+
+    def _read_local_git_status(self) -> str:
+        try:
+            br = subprocess.run(
+                ["git", "-C", str(PROJECT_ROOT), "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            sha = subprocess.run(
+                ["git", "-C", str(PROJECT_ROOT), "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            if br.returncode == 0 and sha.returncode == 0:
+                return f"Version locale : {br.stdout.strip()} · {sha.stdout.strip()}"
+        except Exception:
+            pass
+        return "Dépôt Git local non détecté"
+
+    def _check_pk_git_updates_async(self) -> None:
+        sync_sh = PROJECT_ROOT / "install" / "sync-project-k.sh"
+        if not sync_sh.is_file():
+            self.lbl_pk_sync_status.set_text("Script sync-project-k.sh manquant.")
+            return
+        self.btn_pk_sync_check.set_sensitive(False)
+        self.lbl_pk_sync_status.set_text("Vérification GitHub en cours...")
+
+        def _do() -> str:
+            if self.theme_engine.dry_run or os.environ.get("PROJECT_K_DRY_RUN") == "1":
+                return "UP_TO_DATE main dryrun"
+            try:
+                p = subprocess.run(["bash", str(sync_sh), "--check"], capture_output=True, text=True, timeout=14.0)
+                return (p.stdout or p.stderr or "").strip()
+            except Exception as exc:
+                return f"ERROR {exc}"
+
+        def _done(raw: str) -> None:
+            self.btn_pk_sync_check.set_sensitive(True)
+            lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+            first = lines[0] if lines else ""
+            parts = first.split()
+            if first.startswith("UP_TO_DATE") and len(parts) >= 3:
+                self.lbl_pk_sync_status.set_text(f"À jour avec GitHub ({parts[1]} · {parts[2]})")
+            elif first.startswith("BEHIND") and len(parts) >= 5:
+                extra = f"\nDernier : {lines[1]}" if len(lines) > 1 else ""
+                self.lbl_pk_sync_status.set_text(
+                    f"{parts[1]} mise(s) à jour disponibles sur GitHub ({parts[3]} -> {parts[4]}){extra}"
+                )
+            elif first.startswith("OFFLINE") and len(parts) >= 3:
+                self.lbl_pk_sync_status.set_text(f"Hors ligne — version locale {parts[1]} · {parts[2]}")
+            else:
+                self.lbl_pk_sync_status.set_text(first or "Impossible de vérifier GitHub.")
+
+        self._run_bg(_do, _done)
 
     def _refresh_system_async(self, force: bool = True) -> None:
         if not self._should_refresh("system", force=force):
             return
-        self._run_bg(
-            get_ram_percent,
-            lambda ram: self.lbl_sys_info.set_text(
+
+        def _read() -> Tuple[int, str]:
+            return (get_ram_percent(), self._read_local_git_status())
+
+        def _apply(res: Tuple[int, str]) -> None:
+            ram, git_txt = res
+            self.lbl_sys_info.set_text(
                 f"Édition installée : {self._sys_edition} (fixée à l'installation)   |   RAM : {ram}%"
-            ),
-        )
+            )
+            if hasattr(self, "lbl_pk_sync_status"):
+                self.lbl_pk_sync_status.set_text(git_txt)
+
+        self._run_bg(_read, _apply)
 
     def _wall_cfg_path(self) -> Path:
         env_p = os.environ.get("PROJECT_K_WALL_CFG_PATH", "").strip()

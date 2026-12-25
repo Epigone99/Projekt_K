@@ -311,6 +311,25 @@ def cmd_settings(args: argparse.Namespace) -> int:
     return _launch_module(PROJECT_ROOT / "overlay-os" / "settings" / "pk-settings.py", args, "Paramètres OS Project_K")
 
 
+def cmd_sync_os(args: argparse.Namespace) -> int:
+    script = PROJECT_ROOT / "install" / "sync-project-k.sh"
+    if not script.is_file():
+        print(f"Script introuvable : {script}", file=sys.stderr)
+        return 1
+    cmd = ["bash", str(script)]
+    if getattr(args, "self_test", False):
+        cmd.append("--self-test")
+    if getattr(args, "check", False):
+        cmd.append("--check")
+    if getattr(args, "dry_run", False):
+        cmd.append("--dry-run")
+    if getattr(args, "force_build", False):
+        cmd.append("--force-build")
+    if getattr(args, "no_pause", False):
+        cmd.append("--no-pause")
+    return subprocess.run(cmd).returncode
+
+
 def cmd_wallpicker(args: argparse.Namespace) -> int:
     extra: List[str] = []
     cat = getattr(args, "category", None)
@@ -1261,6 +1280,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_set = sub.add_parser("settings", parents=[json_parent], help="Lancer les paramètres OS Project_K")
     _add_launch_flags(p_set)
 
+    # sync-os
+    p_sync = sub.add_parser("sync-os", parents=[json_parent], help="Synchroniser Project_K depuis GitHub (git pull + build natif + hot-reload)")
+    p_sync.add_argument("--check", action="store_true", help="Vérifier les mises à jour GitHub sans modifier l'OS")
+    p_sync.add_argument("--dry-run", action="store_true", help="Simuler la synchronisation")
+    p_sync.add_argument("--force-build", action="store_true", help="Forcer la recompilation C/Rust")
+    p_sync.add_argument("--no-pause", action="store_true", help="Ne pas attendre Entrée en fin d'exécution")
+    p_sync.add_argument("--self-test", action="store_true", help="Exécuter l'auto-test du script de synchro")
+
     # wallpicker
     p_wp = sub.add_parser("wallpicker", aliases=["wall-picker", "wallpapers"], parents=[json_parent], help="Lancer le carrousel interactif de thèmes & fonds d'écran")
     _add_launch_flags(p_wp)
@@ -1440,6 +1467,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "power": cmd_power,
             "welcome": cmd_welcome,
             "settings": cmd_settings,
+            "sync-os": cmd_sync_os,
             "wallpicker": cmd_wallpicker,
             "wall-picker": cmd_wallpicker,
             "wallpapers": cmd_wallpicker,
