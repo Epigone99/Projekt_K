@@ -405,13 +405,22 @@ sync_project_and_wallpapers() {
         "$REPO_ROOT/" "$usb_root/Project_k/"
 
     if [[ -d "$WALL_DIR" ]]; then
-        log "Synchronisation des fonds d'écran HD dans Wallpapers/…"
-        mkdir -p "$usb_root/Wallpapers"
-        rsync -rltD --no-perms --no-owner --no-group --modify-window=2 --delete \
-            --include='*.jpg' --include='*.jpeg' --include='*.png' --include='*.webp' \
-            --include='*.JPG' --include='*.JPEG' --include='*.PNG' --include='*.WEBP' \
-            --exclude='*' \
-            "$WALL_DIR/" "$usb_root/Wallpapers/"
+        local wall_real dst_wall_real
+        wall_real="$(readlink -f "$WALL_DIR" 2>/dev/null || echo "$WALL_DIR")"
+        dst_wall_real="$(readlink -f "$usb_root/Wallpapers" 2>/dev/null || echo "$usb_root/Wallpapers")"
+        if [[ "$wall_real" == "$dst_wall_real" ]]; then
+            log "Wallpapers/ source et cible identiques — synchronisation ignorée."
+        elif find "$WALL_DIR" -maxdepth 1 -type l -exec readlink -f {} + 2>/dev/null | grep -Fq "${dst_wall_real%/}/"; then
+            log "Wallpapers/ source pointe vers la clé cible (symlinks live) — synchronisation ignorée."
+        else
+            log "Synchronisation des fonds d'écran HD dans Wallpapers/…"
+            mkdir -p "$usb_root/Wallpapers"
+            rsync -rltD --no-perms --no-owner --no-group --modify-window=2 --delete \
+                --include='*.jpg' --include='*.jpeg' --include='*.png' --include='*.webp' \
+                --include='*.JPG' --include='*.JPEG' --include='*.PNG' --include='*.WEBP' \
+                --exclude='*' \
+                "$WALL_DIR/" "$usb_root/Wallpapers/"
+        fi
     fi
 }
 

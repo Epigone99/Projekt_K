@@ -19,3 +19,5 @@ config/storage_state.json
 config/window_geometry.json
 instructions_primaires
 Bundles/
+overlay-os/gtk-3.0/
+overlay-os/theme-runtime.conf

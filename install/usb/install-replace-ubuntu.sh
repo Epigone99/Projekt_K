@@ -134,17 +134,37 @@ fi
 
 # Auto-détection douce des partitions (sans rien toucher)
 detect_efi() {
-    lsblk -rpno NAME,FSTYPE,PARTTYPE,LABEL,MOUNTPOINT 2>/dev/null | awk '
-        $2=="vfat" && tolower($3)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && $4!="PROJECT_K" && $5!="/run/archiso/bootmnt" {
-            print $1; exit
-        }'
+    local dev fstype parttype label mnt
+    while IFS= read -r dev; do
+        [[ -b "$dev" ]] || continue
+        fstype="$(lsblk -ndo FSTYPE "$dev" 2>/dev/null | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
+        parttype="$(lsblk -ndo PARTTYPE "$dev" 2>/dev/null | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
+        label="$(lsblk -ndo LABEL "$dev" 2>/dev/null | head -n 1 || true)"
+        mnt="$(lsblk -ndo MOUNTPOINT "$dev" 2>/dev/null | head -n 1 || true)"
+        if [[ "$fstype" == "vfat" && "$parttype" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && "$label" != "PROJECT_K" && "$mnt" != "/run/archiso/bootmnt" ]]; then
+            echo "$dev"
+            return 0
+        fi
+    done < <(lsblk -rpno PATH,TYPE 2>/dev/null | awk '$2=="part"{print $1}')
+    return 1
 }
 
 detect_ubuntu_root() {
-    lsblk -rpno NAME,FSTYPE,SIZE,MOUNTPOINT,LABEL 2>/dev/null | awk -F' ' '
-        $2=="ext4" && $5!="PROJECT_K" && $4!="/run/archiso/bootmnt" {
-            print $1; exit
-        }'
+    local dev fstype label mnt bytes size_mib
+    while IFS= read -r dev; do
+        [[ -b "$dev" ]] || continue
+        fstype="$(lsblk -ndo FSTYPE "$dev" 2>/dev/null | head -n 1 | tr '[:upper:]' '[:lower:]' || true)"
+        label="$(lsblk -ndo LABEL "$dev" 2>/dev/null | head -n 1 || true)"
+        mnt="$(lsblk -ndo MOUNTPOINT "$dev" 2>/dev/null | head -n 1 || true)"
+        bytes="$(lsblk -bndo SIZE "$dev" 2>/dev/null | head -n 1 || echo 0)"
+        [[ "$bytes" =~ ^[0-9]+$ ]] || bytes=0
+        size_mib=$(( bytes / 1048576 ))
+        if [[ "$fstype" == "ext4" && "$label" != "PROJECT_K" && "$mnt" != "/run/archiso/bootmnt" && "$mnt" != "/" && "$size_mib" -ge 4096 ]]; then
+            echo "$dev"
+            return 0
+        fi
+    done < <(lsblk -rpno PATH,TYPE 2>/dev/null | awk '$2=="part"{print $1}')
+    return 1
 }
 
 [[ -n "$EFI_PART" ]] || EFI_PART="$(detect_efi || true)"
@@ -170,12 +190,26 @@ command -v pacstrap >/dev/null 2>&1 || die "pacstrap introuvable : exécute ce s
 [[ -n "$EFI_PART" && -b "$EFI_PART" ]] || die "Partition EFI introuvable (--efi /dev/...)."
 [[ -n "$ROOT_PART" && -b "$ROOT_PART" ]] || die "Partition Linux cible introuvable (--root /dev/...)."
 
-ROOT_FSTYPE="$(lsblk -no FSTYPE "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
-ROOT_BYTES="$(lsblk -bno SIZE "$ROOT_PART" 2>/dev/null | head -n 1 || echo 0)"
+# Nettoyage éventuel d'un montage /mnt résiduel d'une tentative précédente
+if mountpoint -q /mnt 2>/dev/null; then
+    umount -R /mnt 2>/dev/null || umount -lR /mnt 2>/dev/null || true
+fi
+
+_inst_cleanup() {
+    [[ "${BASHPID:-$$}" == "$$" ]] || return 0
+    if mountpoint -q /mnt 2>/dev/null; then
+        sync
+        umount -R /mnt 2>/dev/null || umount -lR /mnt 2>/dev/null || true
+    fi
+}
+trap _inst_cleanup EXIT
+
+ROOT_FSTYPE="$(lsblk -ndo FSTYPE "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
+ROOT_BYTES="$(lsblk -bndo SIZE "$ROOT_PART" 2>/dev/null | head -n 1 || echo 0)"
 ROOT_MIB="$(( ROOT_BYTES / 1048576 ))"
-ROOT_PARTTYPE="$(lsblk -no PARTTYPE "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
-ROOT_MNT="$(lsblk -no MOUNTPOINT "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
-ROOT_LABEL="$(lsblk -no LABEL "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
+ROOT_PARTTYPE="$(lsblk -ndo PARTTYPE "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
+ROOT_MNT="$(lsblk -ndo MOUNTPOINT "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
+ROOT_LABEL="$(lsblk -ndo LABEL "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
 
 if ! is_allowed_root_target "$ROOT_FSTYPE" "$ROOT_MIB" "$ROOT_PARTTYPE" "$ROOT_MNT" "$ROOT_LABEL"; then
     die "REFUS DE SÉCURITÉ : $ROOT_PART (fstype=${ROOT_FSTYPE:-?}, ${ROOT_MIB} MiB, mnt=${ROOT_MNT:-none}, label=${ROOT_LABEL:-none}) ne peut pas être formatée."
@@ -222,7 +256,7 @@ elif [[ -n "${PK_TARGET_PASSWORD:-}" ]]; then
 fi
 
 # Vérification réseau basique
-if ! ping -c 1 -W 3 archlinux.org >/dev/null 2>&1; then
+if ! (curl -fsI --max-time 5 https://archlinux.org >/dev/null 2>&1 || ping -c 1 -W 3 archlinux.org >/dev/null 2>&1 || ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1); then
     die "Connexion Internet requise (configure Wi-Fi avec iwctl ou branche Ethernet)."
 fi
 
@@ -240,21 +274,60 @@ USB_BUNDLES="${USB_ROOT}/Bundles"
 USB_BACKUP="${USB_ROOT}/Backup_Ubuntu"
 
 _inst_step_1_fs() {
+    if mountpoint -q /mnt 2>/dev/null; then
+        umount -R /mnt 2>/dev/null || umount -lR /mnt 2>/dev/null || true
+    fi
+    local cur_mnt
+    cur_mnt="$(lsblk -ndo MOUNTPOINT "$ROOT_PART" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$cur_mnt" && "$cur_mnt" != "/" && "$cur_mnt" != "/run/archiso/bootmnt" ]]; then
+        umount -R "$ROOT_PART" 2>/dev/null || true
+    fi
     mkfs.ext4 -F -L PROJECT_K_ROOT "$ROOT_PART"
     mount "$ROOT_PART" /mnt
     mkdir -p /mnt/boot
     mount "$EFI_PART" /mnt/boot
+    # Nettoyage ciblé des anciens artefacts Arch sur l'ESP (Windows/Ubuntu/EFI intacts)
+    rm -f /mnt/boot/vmlinuz-linux \
+          /mnt/boot/initramfs-linux.img \
+          /mnt/boot/initramfs-linux-fallback.img \
+          /mnt/boot/amd-ucode.img \
+          /mnt/boot/intel-ucode.img \
+          /mnt/boot/loader/entries/project-k.conf
 }
 
 _inst_step_2_pacstrap() {
-    pacstrap -K /mnt base linux linux-firmware $UCODE_PKG networkmanager sudo git vim base-devel efibootmgr zstd
+    timedatectl set-ntp true 2>/dev/null || true
+    for _ in $(seq 1 30); do
+        if [[ "$(systemctl show -p SubState --value pacman-init.service 2>/dev/null || echo dead)" != "start" ]]; then
+            break
+        fi
+        sleep 2
+    done
+    if ! pacman-key --list-keys >/dev/null 2>&1; then
+        pacman-key --init || true
+        pacman-key --populate archlinux || true
+    fi
+    pacman -Sy --noconfirm --needed archlinux-keyring || true
+
+    local pac_pkgs=(base linux linux-firmware networkmanager sudo git vim base-devel efibootmgr zstd dosfstools)
+    [[ -n "$UCODE_PKG" ]] && pac_pkgs+=("$UCODE_PKG")
+    if ! pacstrap -K /mnt "${pac_pkgs[@]}"; then
+        echo "[install] Nouvel essai pacstrap après resynchronisation..."
+        pacman -Syy --noconfirm --needed archlinux-keyring || true
+        pacstrap -K /mnt "${pac_pkgs[@]}" || return 1
+    fi
+    [[ -x /mnt/bin/bash && -f /mnt/boot/vmlinuz-linux ]] || { echo "ERREUR : pacstrap incomplet (bash ou vmlinuz-linux absent)." >&2; return 1; }
 }
 
 _inst_step_3_system() {
     genfstab -U /mnt >> /mnt/etc/fstab
     arch-chroot /mnt /bin/bash -euo pipefail -c "
 ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime
-hwclock --systohc
+hwclock --systohc || true
+if [[ ! -f /etc/pacman.d/gnupg/pubring.gpg ]] || [[ \"\$(stat -c %s /etc/pacman.d/gnupg/pubring.gpg 2>/dev/null || echo 0)\" -lt 50000 ]]; then
+    pacman-key --init
+    pacman-key --populate archlinux
+fi
 sed -i 's/^#fr_FR.UTF-8 UTF-8/fr_FR.UTF-8 UTF-8/' /etc/locale.gen
 sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
 locale-gen
@@ -266,15 +339,42 @@ cat > /etc/hosts <<'HOSTS'
 ::1         localhost
 127.0.1.1   ${HOSTNAME_VAL}.localdomain ${HOSTNAME_VAL}
 HOSTS
-systemctl enable NetworkManager
-useradd -m -G wheel -s /bin/bash '${TARGET_USER}'
+SYSTEMD_IN_CHROOT=1 systemctl enable NetworkManager
+useradd -m -G wheel,video,audio,input -s /bin/bash '${TARGET_USER}'
 echo '${TARGET_USER} ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
-bootctl --path=/boot install
+bootctl --path=/boot --no-variables install
 "
-    local root_uuid ucode_line=""
+    # Enregistrement natif de l'entrée UEFI hors chroot (efivars rw sur l'hôte live)
+    bootctl --esp-path=/mnt/boot install || true
+    local efi_disk efi_partnum efi_partuuid sd_boot_num cur_order new_order
+    efi_disk="/dev/$(lsblk -ndo PKNAME "$EFI_PART" | head -n 1)"
+    efi_partnum="$(cat "/sys/class/block/$(basename "$EFI_PART")/partition" 2>/dev/null || echo 1)"
+    efi_partuuid="$(lsblk -ndo PARTUUID "$EFI_PART" | head -n 1 | tr '[:upper:]' '[:lower:]')"
+    sd_boot_num="$(efibootmgr -v 2>/dev/null | awk -v pu="$efi_partuuid" '
+        tolower($0) ~ /systemd-bootx64\.efi/ && (pu == "" || tolower($0) ~ pu) {
+            if (match($1, /Boot([0-9A-Fa-f]{4})/, m)) { print m[1]; exit }
+        }' || true)"
+    if [[ -z "$sd_boot_num" && -b "$efi_disk" ]]; then
+        efibootmgr --create --disk "$efi_disk" --part "$efi_partnum" \
+            --label "Project_K (Arch Linux)" \
+            --loader '\EFI\systemd\systemd-bootx64.efi' || true
+        sd_boot_num="$(efibootmgr -v 2>/dev/null | awk -v pu="$efi_partuuid" '
+            tolower($0) ~ /systemd-bootx64\.efi/ && (pu == "" || tolower($0) ~ pu) {
+                if (match($1, /Boot([0-9A-Fa-f]{4})/, m)) { print m[1]; exit }
+            }' || true)"
+    fi
+    if [[ -n "$sd_boot_num" ]]; then
+        cur_order="$(efibootmgr 2>/dev/null | awk -F': ' '/^BootOrder:/ {print $2; exit}' || true)"
+        if [[ -n "$cur_order" ]]; then
+            # Placer sd_boot_num en tête sans dupliquer ni supprimer Windows Boot Manager
+            new_order="$(echo "$cur_order" | tr ',' '\n' | awk -v id="$sd_boot_num" 'BEGIN{print id} toupper($0)!=toupper(id) && NF>0 {print $0}' | paste -sd, -)"
+            efibootmgr -o "$new_order" || true
+        fi
+    fi
+
+    local root_uuid
     root_uuid="$(blkid -s UUID -o value "$ROOT_PART")"
-    [[ -n "$UCODE_PKG" ]] && ucode_line="initrd  /${UCODE_PKG}.img"
     mkdir -p /mnt/boot/loader/entries
     cat > /mnt/boot/loader/loader.conf <<'LOADER'
 default  project-k.conf
@@ -282,32 +382,50 @@ timeout  4
 console-mode max
 editor   no
 LOADER
-    cat > /mnt/boot/loader/entries/project-k.conf <<ENTRY
-title   Project_K (Arch Linux + Hyprland)
-linux   /vmlinuz-linux
-${ucode_line}
-initrd  /initramfs-linux.img
-options root=UUID=${root_uuid} rw quiet
-ENTRY
+    {
+        printf 'title   Project_K (Arch Linux + Hyprland)\n'
+        printf 'linux   /vmlinuz-linux\n'
+        if [[ -n "$UCODE_PKG" ]]; then
+            printf 'initrd  /%s.img\n' "$UCODE_PKG"
+        fi
+        printf 'initrd  /initramfs-linux.img\n'
+        printf 'options root=UUID=%s rw quiet\n' "$root_uuid"
+    } > /mnt/boot/loader/entries/project-k.conf
+
+    local req
+    for req in \
+        /mnt/boot/vmlinuz-linux \
+        /mnt/boot/initramfs-linux.img \
+        /mnt/boot/EFI/systemd/systemd-bootx64.efi \
+        /mnt/boot/loader/loader.conf \
+        /mnt/boot/loader/entries/project-k.conf; do
+        [[ -f "$req" ]] || { echo "ERREUR : fichier de démarrage manquant : $req" >&2; return 1; }
+    done
+    if [[ -n "$UCODE_PKG" && ! -f "/mnt/boot/${UCODE_PKG}.img" ]]; then
+        echo "ERREUR : microcode manquant : /mnt/boot/${UCODE_PKG}.img" >&2
+        return 1
+    fi
 }
 
 _inst_step_4_copy() {
-    mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds" "/mnt/tmp/pk_bundles"
+    mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K" "/mnt/home/${TARGET_USER}/.local/share/backgrounds" "/mnt/var/tmp/pk_bundles"
     rsync -rt --no-owner --no-group "$REPO_ROOT/" "/mnt/home/${TARGET_USER}/Projekt_K/" || return 1
+    find "/mnt/home/${TARGET_USER}/Projekt_K" -type f \( -name '*.sh' -o -name '*.py' -o -name 'pkctl' \) -exec chmod 755 {} +
     if [[ -d "$USB_WALLS" ]]; then
         cp -rn "$USB_WALLS"/. "/mnt/home/${TARGET_USER}/.local/share/backgrounds/" || true
     fi
     if [[ -d "$USB_BUNDLES" ]]; then
         for bfile in zen-latest.tar.xz zen-user-profile.tar.zst antigravity-2.0.tar.zst; do
             if [[ -f "${USB_BUNDLES}/${bfile}" ]]; then
-                cp -f "${USB_BUNDLES}/${bfile}" "/mnt/tmp/pk_bundles/${bfile}"
+                cp -f "${USB_BUNDLES}/${bfile}" "/mnt/var/tmp/pk_bundles/${bfile}"
             fi
         done
-        if [[ -f /mnt/tmp/pk_bundles/zen-user-profile.tar.zst ]]; then
+        if [[ -f /mnt/var/tmp/pk_bundles/zen-user-profile.tar.zst ]]; then
             mkdir -p "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile"
-            tar --zstd -C "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" -xf /mnt/tmp/pk_bundles/zen-user-profile.tar.zst
+            tar --zstd -C "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" -xf /mnt/var/tmp/pk_bundles/zen-user-profile.tar.zst
         fi
     fi
+    chmod -R a+rX /mnt/var/tmp/pk_bundles
     arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || return 1
     if [[ ! -d "/mnt/home/${TARGET_USER}/Projekt_K/.git" ]]; then
         arch-chroot /mnt su - "$TARGET_USER" -c "git -C ~/Projekt_K init -b main && git -C ~/Projekt_K remote add origin git@github.com:Epigone99/Projekt_K.git" || true
@@ -315,11 +433,11 @@ _inst_step_4_copy() {
 }
 
 _inst_step_5_bootstrap() {
-    arch-chroot /mnt env PK_STATUS_FILE=/tmp/pk-bootstrap.status su - "$TARGET_USER" -c "cd ~/Projekt_K && PK_STATUS_FILE=/tmp/pk-bootstrap.status bash install/arch/bootstrap-arch.sh --mode normal"
+    arch-chroot /mnt su - "$TARGET_USER" -c "cd ~/Projekt_K && PK_IN_CHROOT=1 PK_STATUS_FILE=/var/tmp/pk-bootstrap.status bash install/arch/bootstrap-arch.sh --mode normal"
 }
 
 _inst_step_6_restore() {
-    rm -rf /mnt/tmp/pk_bundles "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" 2>/dev/null || true
+    rm -rf /mnt/var/tmp/pk_bundles /mnt/tmp/pk_bundles "/mnt/home/${TARGET_USER}/Projekt_K/zen-custom/user-profile" 2>/dev/null || true
     if (( RESTORE_BACKUP )) && [[ -f "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" ]]; then
         bash "${USB_BACKUP}/RESTAURER_SAUVEGARDE.sh" --target "/mnt/home/${TARGET_USER}" || echo "AVERTISSEMENT : restauration Backup_Ubuntu incomplète."
     fi
@@ -330,12 +448,14 @@ _inst_step_7_finalize() {
         [[ -f "$bin_p" ]] && chmod 755 "$bin_p" || true
     done
     arch-chroot /mnt chown -R "${TARGET_USER}:${TARGET_USER}" "/home/${TARGET_USER}" || true
-    rm -f /mnt/tmp/pk-bootstrap.status 2>/dev/null || true
+    rm -f /mnt/var/tmp/pk-bootstrap.status /mnt/tmp/pk-bootstrap.status 2>/dev/null || true
     sync
-    umount -R /mnt 2>/dev/null || true
+    if umount -R /mnt 2>/dev/null || umount -lR /mnt 2>/dev/null; then
+        trap - EXIT
+    fi
 }
 
-PK_STATUS_FILE="/mnt/tmp/pk-bootstrap.status"
+PK_STATUS_FILE="/mnt/var/tmp/pk-bootstrap.status"
 export PK_STATUS_FILE
 if declare -F pk_progress_init >/dev/null 2>&1; then
     pk_progress_init 450 "PROJECT_K // INSTALLATION BARE-METAL (UBUNTU -> ARCH)" /tmp/pk-install.log

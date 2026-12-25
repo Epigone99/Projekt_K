@@ -45,7 +45,7 @@ pk_progress_init() {
 _pk_last_log_line() {
     [[ -f "$PK_LOG_FILE" ]] || return 0
     local line
-    line="$(tail -n 20 "$PK_LOG_FILE" 2>/dev/null | tr '\r' '\n' | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | awk 'NF>0 {last=$0} END {print last}')"
+    line="$(tail -n 20 "$PK_LOG_FILE" 2>/dev/null | tr '\r' '\n' | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | awk 'NF>0 {last=$0} END {print last}' || true)"
     if (( ${#line} > 72 )); then
         line="${line:0:69}..."
     fi

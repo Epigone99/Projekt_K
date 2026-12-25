@@ -57,6 +57,13 @@ _pk_mark() {
     fi
 }
 
+_is_chroot() {
+    [[ "${PK_IN_CHROOT:-0}" == "1" || "${SYSTEMD_IN_CHROOT:-0}" == "1" || -d /run/archiso ]] && return 0
+    [[ ! -d /run/systemd/system ]] && return 0
+    systemd-detect-virt --chroot >/dev/null 2>&1 && return 0
+    return 1
+}
+
 _pk_mark 40 "Activation dépôt [multilib]..."
 echo "[1/7] Activation du dépôt [multilib]..."
 if grep -qE '^\s*#\s*\[multilib\]' /etc/pacman.conf; then
@@ -65,27 +72,33 @@ fi
 
 _pk_mark 43 "Installation paquets Arch, AMD Radeon 610M & Discord..."
 echo "[2/7] Mise à jour et installation des paquets Arch (Discord, KeePassXC, Wayland, AMD Radeon 610M, Electron)..."
-sudo pacman -Syu --noconfirm --needed \
-    base-devel git curl rsync efibootmgr zstd \
-    hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk \
-    kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa \
-    pipewire wireplumber pipewire-pulse pipewire-alsa playerctl \
-    brightnessctl power-profiles-daemon networkmanager bluez bluez-utils \
-    keepassxc rclone greetd neovim ripgrep fd discord \
-    python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip \
-    webp-pixbuf-loader swaybg \
-    gtk3 gtk-layer-shell webkit2gtk-4.1 vte3 \
-    polkit mesa vulkan-icd-loader vulkan-radeon \
-    nss nspr at-spi2-core libcups libdrm libxcomposite libxdamage libxrandr libxkbcommon alsa-lib libsecret gnome-keyring \
-    gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
+ARCH_PKGS=(
+    base-devel git curl rsync efibootmgr zstd dosfstools zsh
+    hyprland hyprlock hypridle xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
+    kitty wofi mako grim slurp wl-clipboard cliphist fastfetch chafa
+    pipewire wireplumber pipewire-pulse pipewire-alsa playerctl
+    sof-firmware alsa-ucm-conf alsa-utils
+    brightnessctl power-profiles-daemon networkmanager bluez bluez-utils
+    keepassxc rclone greetd neovim ripgrep fd discord
+    python python-gobject python-cairo python-pillow python-cryptography python-beautifulsoup4 python-pip
+    webp-pixbuf-loader swaybg
+    gtk3 gtk-layer-shell webkit2gtk-4.1 vte3
+    polkit mesa vulkan-icd-loader vulkan-radeon
+    nss nspr at-spi2-core libcups libdrm libxcomposite libxdamage libxrandr libxkbcommon alsa-lib libsecret gnome-keyring
+    gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad
     mpv ffmpeg gcc rust pkgconf ttf-jetbrains-mono ttf-dejavu
+)
+if ! sudo pacman -Syu --noconfirm --needed "${ARCH_PKGS[@]}"; then
+    echo "[bootstrap] Nouvel essai pacman après resynchronisation des dépôts..."
+    sudo pacman -Syyu --noconfirm --needed "${ARCH_PKGS[@]}"
+fi
 
 _pk_mark 60 "Services système & droits sudo Agent IA..."
 echo "[3/7] Activation des services système + droits sudo Agent IA Project_K..."
-if [[ -d /run/systemd/system ]]; then
-    sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
+if _is_chroot; then
+    sudo env SYSTEMD_IN_CHROOT=1 systemctl enable NetworkManager bluetooth power-profiles-daemon
 else
-    sudo systemctl enable NetworkManager bluetooth power-profiles-daemon
+    sudo systemctl enable --now NetworkManager bluetooth power-profiles-daemon
 fi
 echo "${TARGET_USER} ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/99-project-k-ai >/dev/null
 sudo chmod 440 /etc/sudoers.d/99-project-k-ai
@@ -93,7 +106,7 @@ sudo chmod 440 /etc/sudoers.d/99-project-k-ai
 _pk_mark 63 "Installation Zen Browser 1.28b + yay..."
 echo "[4/7] Installation de Zen Browser (dernière version) + yay (AUR)..."
 ZEN_BUNDLE=""
-for cand in /tmp/pk_bundles/zen-latest.tar.xz /run/archiso/bootmnt/Bundles/zen-latest.tar.xz; do
+for cand in /var/tmp/pk_bundles/zen-latest.tar.xz /tmp/pk_bundles/zen-latest.tar.xz /run/archiso/bootmnt/Bundles/zen-latest.tar.xz; do
     if [[ -f "$cand" ]]; then
         ZEN_BUNDLE="$cand"
         break
@@ -145,8 +158,8 @@ if ! command -v yay >/dev/null 2>&1; then
     (
         TMP_YAY="$(mktemp -d)"
         trap 'rm -rf "$TMP_YAY"' EXIT
-        git clone https://aur.archlinux.org/yay-bin.git "$TMP_YAY/yay-bin" &&
-            (cd "$TMP_YAY/yay-bin" && makepkg -si --noconfirm)
+        GIT_TERMINAL_PROMPT=0 timeout 180 git clone https://aur.archlinux.org/yay-bin.git "$TMP_YAY/yay-bin" &&
+            (cd "$TMP_YAY/yay-bin" && timeout 180 makepkg -si --noconfirm)
     ) || true
 fi
 if [[ ! -x /opt/zen-browser/zen ]] && ! command -v zen-browser >/dev/null 2>&1 && command -v yay >/dev/null 2>&1; then
@@ -156,7 +169,7 @@ fi
 _pk_mark 69 "Installation d'Antigravity 2.0..."
 echo "[5/7] Installation d'Antigravity 2.0 (si présent dans les bundles)..."
 AGY_BUNDLE=""
-for cand in /tmp/pk_bundles/antigravity-2.0.tar.zst /run/archiso/bootmnt/Bundles/antigravity-2.0.tar.zst; do
+for cand in /var/tmp/pk_bundles/antigravity-2.0.tar.zst /tmp/pk_bundles/antigravity-2.0.tar.zst /run/archiso/bootmnt/Bundles/antigravity-2.0.tar.zst; do
     if [[ -f "$cand" ]]; then
         AGY_BUNDLE="$cand"
         break
@@ -164,7 +177,7 @@ for cand in /tmp/pk_bundles/antigravity-2.0.tar.zst /run/archiso/bootmnt/Bundles
 done
 if [[ -n "$AGY_BUNDLE" ]]; then
     mkdir -p "${TARGET_HOME}/.local/bin" "${TARGET_HOME}/.local/share/applications"
-    tar --zstd -C "${TARGET_HOME}" -xf "$AGY_BUNDLE"
+    tar --zstd --touch -C "${TARGET_HOME}" -xf "$AGY_BUNDLE"
     cat > "${TARGET_HOME}/.local/bin/antigravity-desktop" <<'AGYEOF'
 #!/usr/bin/env bash
 exec "$HOME/.local/share/antigravity-desktop/antigravity" --no-sandbox --ozone-platform-hint=auto "$@"
@@ -271,13 +284,23 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Hyprland
 export MOZ_ENABLE_WAYLAND=1
 
+if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -d "${XDG_RUNTIME_DIR:-}" ]]; then
+    if [[ -d "/run/user/$(id -u)" ]]; then
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    else
+        export XDG_RUNTIME_DIR="/tmp/pk-xdg-$(id -u)"
+        mkdir -p "$XDG_RUNTIME_DIR"
+        chmod 700 "$XDG_RUNTIME_DIR"
+    fi
+fi
+
 LUA_CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
 CONF_CFG="$HOME/.config/project_k/overlay-os/hyprland.conf"
 LOG_FILE="/tmp/pk-hyprland.log"
 
 pick_cfg() {
     if [[ -f "$LUA_CFG" ]] && command -v Hyprland >/dev/null 2>&1; then
-        if Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
+        if XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
             echo "$LUA_CFG"
             return 0
         fi
@@ -331,11 +354,19 @@ HYPREOF
 [terminal]
 vt = 1
 
-[default_session]
+[initial_session]
 command = "/usr/local/bin/pk-start-hyprland"
 user = "${TARGET_USER}"
+
+[default_session]
+command = "agreety --cmd /usr/local/bin/pk-start-hyprland"
+user = "greeter"
 EOF
-    sudo systemctl enable greetd
+    if _is_chroot; then
+        sudo env SYSTEMD_IN_CHROOT=1 systemctl enable greetd
+    else
+        sudo systemctl enable greetd
+    fi
 fi
 _pk_mark 83 "Configuration Hyprland & greetd terminée"
 

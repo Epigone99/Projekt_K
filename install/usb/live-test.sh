@@ -340,7 +340,7 @@ EOF
 [Desktop Entry]
 Name=Installer Project_K sur le PC (Remplacer Ubuntu)
 Comment=Remplace la partition Ubuntu par Arch + Project_K (conserve Windows & EFI)
-Exec=kitty -e sudo bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh
+Exec=kitty -e bash -c 'sudo bash /run/archiso/bootmnt/INSTALLER_PROJECT_K_SUR_PC.sh; rc=$?; if [ "$rc" -ne 0 ]; then echo ""; echo "Installateur terminé avec le code $rc — Journal : /tmp/pk-install.log"; read -r -p "Appuie sur Entrée pour fermer... " _; fi'
 Icon=system-software-install
 Terminal=false
 Type=Application
@@ -447,13 +447,23 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Hyprland
 export MOZ_ENABLE_WAYLAND=1
 
+if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -d "${XDG_RUNTIME_DIR:-}" ]]; then
+    if [[ -d "/run/user/$(id -u)" ]]; then
+        export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    else
+        export XDG_RUNTIME_DIR="/tmp/pk-xdg-$(id -u)"
+        mkdir -p "$XDG_RUNTIME_DIR"
+        chmod 700 "$XDG_RUNTIME_DIR"
+    fi
+fi
+
 LUA_CFG="$HOME/.config/project_k/overlay-os/hyprland.lua"
 CONF_CFG="$HOME/.config/project_k/overlay-os/hyprland.conf"
 LOG_FILE="/tmp/pk-hyprland.log"
 
 pick_cfg() {
     if [[ -f "$LUA_CFG" ]] && command -v Hyprland >/dev/null 2>&1; then
-        if Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
+        if XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" Hyprland --verify-config -c "$LUA_CFG" 2>&1 | grep -qi "config ok"; then
             echo "$LUA_CFG"
             return 0
         fi

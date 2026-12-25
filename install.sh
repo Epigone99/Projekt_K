@@ -316,7 +316,7 @@ deploy_overlay() {
 
     local hypr_src="$PROJECT_ROOT/overlay-os/hyprland.conf"
     if [[ -f "$PROJECT_ROOT/overlay-os/hyprland.lua" ]] && command -v Hyprland >/dev/null 2>&1 \
-        && Hyprland --verify-config -c "$PROJECT_ROOT/overlay-os/hyprland.lua" 2>&1 | grep -q "config ok"; then
+        && XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" Hyprland --verify-config -c "$PROJECT_ROOT/overlay-os/hyprland.lua" 2>&1 | grep -q "config ok"; then
         hypr_src="$PROJECT_ROOT/overlay-os/hyprland.lua"
     fi
     cp -f "$hypr_src" "$CFG_DIR/overlay-os/hyprland.conf"
@@ -345,7 +345,7 @@ deploy_overlay() {
     ln -sf "$PROJECT_ROOT/overlay-os/settings/pk-settings.py" "$CFG_DIR/overlay-os/settings/pk-settings.py"
     ln -sf "$PROJECT_ROOT/overlay-os/cursor/pk-cursor.py" "$CFG_DIR/overlay-os/cursor/pk-cursor.py"
     cp -f "$PROJECT_ROOT/overlay-os/hud/README.md" "$CFG_DIR/overlay-os/hud/README.md"
-    chmod +x "$CFG_DIR/overlay-os/lock/lock.sh" "$PROJECT_ROOT/overlay-os/lock/pk-lock.py" "$PROJECT_ROOT/overlay-os/hud/pk-hud.py" "$PROJECT_ROOT/overlay-os/bar/pk-bar.py" "$PROJECT_ROOT/overlay-os/notify/pk-notify.py" "$PROJECT_ROOT/overlay-os/switcher/pk-switch.py" "$PROJECT_ROOT/overlay-os/avatar/pk-avatar.py" "$PROJECT_ROOT/overlay-os/scripts/pk-hw.py" "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" "$PROJECT_ROOT/overlay-os/wallpaper/pk-wallpicker.py" 2>/dev/null || true
+    chmod +x "$CFG_DIR/overlay-os/lock/lock.sh" "$PROJECT_ROOT/overlay-os/lock/pk-lock.py" "$PROJECT_ROOT/overlay-os/hud/pk-hud.py" "$PROJECT_ROOT/overlay-os/bar/pk-bar.py" "$PROJECT_ROOT/overlay-os/notify/pk-notify.py" "$PROJECT_ROOT/overlay-os/switcher/pk-switch.py" "$PROJECT_ROOT/overlay-os/avatar/pk-avatar.py" "$PROJECT_ROOT/overlay-os/scripts/pk-hw.py" "$PROJECT_ROOT/overlay-os/audio/pk-audio.py" "$PROJECT_ROOT/overlay-os/spatial/pk-spatial3d.py" "$PROJECT_ROOT/overlay-os/wallpaper/pk-wallpicker.py" "$PROJECT_ROOT/overlay-os/wallpaper/pk-wall.py" "$PROJECT_ROOT/overlay-os/cursor/pk-cursor.py" "$PROJECT_ROOT/overlay-os/welcome/pk-welcome.py" "$PROJECT_ROOT/overlay-os/welcome/pk-firstboot-tty.sh" "$PROJECT_ROOT/overlay-os/clipboard/pk-clip.py" "$PROJECT_ROOT/overlay-os/net/pk-net.py" "$PROJECT_ROOT/overlay-os/power/pk-power.py" "$PROJECT_ROOT/overlay-os/settings/pk-settings.py" 2>/dev/null || true
 
     # Aligner le prompt Zsh cible sur le style épuré Ubuntu si Oh-My-Zsh utilise encore agnoster
     if [[ -f "$TARGET_HOME/.zshrc" ]] && grep -q 'ZSH_THEME="agnoster"' "$TARGET_HOME/.zshrc"; then
