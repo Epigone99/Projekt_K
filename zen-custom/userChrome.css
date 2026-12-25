@@ -16,13 +16,13 @@
     font-family: monospace !important;
 }
 
-/* Barres & onglets verticaux Zen / Firefox contenus proprement sans déborder en plein écran */
-#navigator-toolbox,
-#TabsToolbar,
-#nav-bar,
-#zen-sidebar-box,
-#tabs-newtab-button,
-#new-tab-button {
+/* Mode normal : barres & onglets verticaux contenus proprement sans déborder */
+:root:not([zen-compact-mode="true"]) #navigator-toolbox,
+:root:not([zen-compact-mode="true"]) #TabsToolbar,
+:root:not([zen-compact-mode="true"]) #nav-bar,
+:root:not([zen-compact-mode="true"]) #zen-sidebar-box,
+:root:not([zen-compact-mode="true"]) #tabs-newtab-button,
+:root:not([zen-compact-mode="true"]) #new-tab-button {
     background-color: var(--pk-panel-rgba) !important;
     color: var(--pk-fg) !important;
     border-color: var(--pk-border) !important;
@@ -38,7 +38,7 @@
     box-sizing: border-box !important;
 }
 
-#navigator-toolbox,
+:root:not([zen-compact-mode="true"]) #navigator-toolbox,
 #zen-sidebar-box {
     max-height: 100vh !important;
     overflow: hidden !important;
@@ -50,7 +50,7 @@ browser {
     background-color: var(--pk-bg-rgba, #090a0d) !important;
 }
 
-#tabbrowser-tabs {
+:root:not([zen-compact-mode="true"]) #tabbrowser-tabs {
     background-color: var(--pk-panel-rgba) !important;
     color: var(--pk-fg) !important;
     border-color: var(--pk-border) !important;
@@ -60,8 +60,68 @@ browser {
     overflow-y: auto !important;
 }
 
-/* Mode compact optionnel : uniquement sur la barre de navigation/favoris secondaire */
-:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper,
+/* ─── Mode compact Zen : zéro bordure/décalage qui dépasse du volet ─── */
+:root[zen-compact-mode="true"] #navigator-toolbox {
+    background-color: transparent !important;
+    background-image: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    outline: none !important;
+    overflow: visible !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox #titlebar {
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: var(--pk-fg) !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox #TabsToolbar,
+:root[zen-compact-mode="true"] #navigator-toolbox #nav-bar,
+:root[zen-compact-mode="true"] #navigator-toolbox #tabbrowser-tabs,
+:root[zen-compact-mode="true"] #navigator-toolbox #tabs-newtab-button,
+:root[zen-compact-mode="true"] #navigator-toolbox #new-tab-button,
+:root[zen-compact-mode="true"] #navigator-toolbox #zen-sidebar-top-buttons,
+:root[zen-compact-mode="true"] #navigator-toolbox #zen-sidebar-foot-buttons {
+    background-color: transparent !important;
+    color: var(--pk-fg) !important;
+    border-color: transparent !important;
+    visibility: inherit !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox #tabbrowser-tabs {
+    max-height: 100% !important;
+    overflow-y: auto !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox .zen-toolbar-background,
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper .zen-toolbar-background {
+    background-color: var(--pk-panel-rgba) !important;
+    border: 1px solid var(--pk-border) !important;
+    box-shadow: none !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox .zen-toolbar-background::before,
+:root[zen-compact-mode="true"] #navigator-toolbox .zen-toolbar-background::after,
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper .zen-toolbar-background::before,
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper .zen-toolbar-background::after {
+    outline: none !important;
+    border: none !important;
+}
+
+:root[zen-compact-mode="true"] #zen-sidebar-splitter {
+    background-color: transparent !important;
+    border: none !important;
+    opacity: 0 !important;
+}
+
+:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper {
+    background-color: transparent !important;
+    border: none !important;
+}
+
+/* Auto-hide propre sur la barre de favoris secondaire */
 #PersonalToolbar:not([customizing]) {
     background-color: var(--pk-panel-rgba) !important;
     color: var(--pk-fg) !important;
@@ -73,15 +133,13 @@ browser {
 }
 
 /* Révélation interactive au survol ou au focus clavier (Ctrl+L) */
-:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper:hover,
-:root[zen-compact-mode="true"] #zen-appcontent-navbar-wrapper:focus-within,
 #PersonalToolbar:hover,
 #PersonalToolbar:focus-within,
-#navigator-toolbox:hover,
-#navigator-toolbox:focus-within,
-#TabsToolbar:hover,
-#nav-bar:hover,
-#nav-bar:focus-within,
+:root:not([zen-compact-mode="true"]) #navigator-toolbox:hover,
+:root:not([zen-compact-mode="true"]) #navigator-toolbox:focus-within,
+:root:not([zen-compact-mode="true"]) #TabsToolbar:hover,
+:root:not([zen-compact-mode="true"]) #nav-bar:hover,
+:root:not([zen-compact-mode="true"]) #nav-bar:focus-within,
 #urlbar[focused],
 #urlbar[focused="true"],
 #urlbar[breakout-extend],
@@ -128,6 +186,15 @@ browser {
     border-radius: var(--pk-radius, 6px) !important;
     color: var(--pk-fg, #f4f4f5) !important;
     background-color: transparent !important;
+}
+
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox-container,
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox,
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-min,
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-max,
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-restore,
+:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-close {
+    visibility: inherit !important;
 }
 
 .titlebar-buttonbox .titlebar-min:hover,

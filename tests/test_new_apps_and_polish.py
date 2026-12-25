@@ -4243,6 +4243,46 @@ Install Reason  : Installed as a dependency for another package
         if shutil.which("zsh"):
             subprocess.run(["zsh", "-n", str(theme_file)], check=True)
 
+    def test_zen_compact_mode_no_protruding_toolbox_border(self) -> None:
+        import re
+
+        exp_root = self.troot / "exp_zen_compact"
+        te = ThemeEngine(
+            config_path=self.troot / "zen_cfg.json",
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=exp_root,
+            dry_run=True,
+        )
+        te.export_system_configs()
+        vars_txt = (exp_root / "zen-custom" / "theme-vars.css").read_text(encoding="utf-8")
+        defined_vars = set(re.findall(r"(--[a-zA-Z0-9_-]+)\s*:", vars_txt))
+
+        uc_txt = (REPO_ROOT / "zen-custom" / "userChrome.css").read_text(encoding="utf-8")
+        self.assertEqual(uc_txt.splitlines()[0].strip(), '@import url("theme-vars.css");')
+        self.assertEqual(uc_txt.count("{"), uc_txt.count("}"))
+
+        for ref in set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", uc_txt)):
+            self.assertIn(ref, defined_vars, f"Undefined CSS var in userChrome.css: {ref}")
+
+        for needle in (
+            ':root[zen-compact-mode="true"] #navigator-toolbox {',
+            "background-color: transparent !important;",
+            "border: none !important;",
+            "overflow: visible !important;",
+            "visibility: inherit !important;",
+            ':root[zen-compact-mode="true"] #zen-sidebar-splitter',
+            ':root[zen-compact-mode="true"] #navigator-toolbox .zen-toolbar-background',
+            "background-color: var(--pk-panel-rgba) !important;",
+            "outline: none !important;",
+            "#PersonalToolbar:not([customizing])",
+            "opacity: 0;",
+            "max-height: 0;",
+            ".titlebar-buttonbox .titlebar-min",
+            "display: inline-flex !important;",
+        ):
+            self.assertIn(needle, uc_txt, f"Missing Zen CSS guard: {needle}")
+        self.assertNotIn("rgba(0, 0, 0, 0.65)", uc_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
