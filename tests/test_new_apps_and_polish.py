@@ -3386,6 +3386,12 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertEqual(subprocess.run(["bash", "-n", str(run_vm_sh)], capture_output=True, text=True).returncode, 0)
         self.assertIn("native/build.sh", run_vm_sh.read_text(encoding="utf-8"))
 
+        # 9. Script clé Live USB UEFI FAT32
+        make_usb_sh = REPO_ROOT / "install" / "usb" / "make-live-usb.sh"
+        self.assertTrue(make_usb_sh.is_file() and os.access(make_usb_sh, os.X_OK))
+        self.assertEqual(subprocess.run(["bash", "-n", str(make_usb_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", str(make_usb_sh), "--self-test"], capture_output=True, text=True).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

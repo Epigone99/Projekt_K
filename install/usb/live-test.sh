@@ -52,6 +52,7 @@ find_project_k_src() {
 
     mkdir -p /mnt/project_k_usb
     for dev in \
+        /dev/disk/by-label/PROJECT_K \
         /dev/disk/by-uuid/A36E-DB4A \
         /dev/disk/by-label/WIN10_LOL \
         $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2=="vfat" || $2=="exfat" || $2=="iso9660" {print $1}'); do
