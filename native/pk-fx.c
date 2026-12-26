@@ -25,7 +25,6 @@
 #define CYBER_ANIM_MS 220.0
 #define MINIMAL_ANIM_MS 190.0
 #define CLOSE_ANIM_MS 180.0
-#define MINIMIZE_ANIM_MS 210.0
 #define SNAP_HUD_MS 540.0
 #define FX_RECT_CACHE_CAP 16
 
@@ -45,8 +44,7 @@ typedef enum {
     FX_NONE = 0,
     FX_WINDOW_OPEN = 1,
     FX_WINDOW_CLOSE = 2,
-    FX_SNAP_HUD = 3,
-    FX_MINIMIZE = 4
+    FX_SNAP_HUD = 3
 } FxMode;
 
 static GtkWidget *g_win = NULL;
@@ -528,37 +526,6 @@ static void render_window_fx(cairo_t *cr, double t, int opening) {
     draw_rounded_corners(cr, bx, by, bw, bh, rr, 22.0, 1.6);
 }
 
-static void render_minimize_fx(cairo_t *cr, double t) {
-    double e = 1.0 - pow(1.0 - t, 3.0);
-    double alpha = (1.0 - t) * (1.0 - t) * 0.58;
-    if (alpha <= 0.015) return;
-
-    double sw = fmax(80.0, g_rw * (1.0 - 0.28 * e));
-    double sh = fmax(48.0, g_rh * (1.0 - 0.44 * e));
-    double sx = g_rx + (g_rw - sw) * 0.5;
-    double sy = g_ry + (g_rh - sh) + 56.0 * e;
-    double rr = fmin(g_rounding, fmin(sw, sh) * 0.25);
-
-    cairo_set_line_width(cr, 1.2);
-    cairo_set_source_rgba(cr, g_ac_r, g_ac_g, g_ac_b, alpha * 0.65);
-    draw_round_rect(cr, sx + 0.5, sy + 0.5, fmax(1.0, sw - 1.0), fmax(1.0, sh - 1.0), rr);
-    cairo_stroke(cr);
-
-    cairo_set_source_rgba(cr, g_ac_r, g_ac_g, g_ac_b, alpha);
-    draw_rounded_corners(cr, sx, sy, sw, sh, rr, 16.0, 1.5);
-
-    /* Chevron discret vers le bas centré sur le bord inférieur */
-    double cx = sx + sw * 0.5;
-    double cy = sy + sh - 6.0;
-    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-    cairo_set_line_width(cr, 1.6);
-    cairo_set_source_rgba(cr, g_ac_r, g_ac_g, g_ac_b, alpha * 0.85);
-    cairo_move_to(cr, cx - 8.0, cy - 4.0);
-    cairo_line_to(cr, cx, cy + 3.0);
-    cairo_line_to(cr, cx + 8.0, cy - 4.0);
-    cairo_stroke(cr);
-}
-
 static void render_snap_hud(cairo_t *cr, double elapsed_ms) {
     double t = elapsed_ms / SNAP_HUD_MS;
     if (t > 1.0) t = 1.0;
@@ -663,8 +630,6 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     if (g_mode == FX_SNAP_HUD) {
         render_snap_hud(cr, elapsed_ms);
-    } else if (g_mode == FX_MINIMIZE) {
-        render_minimize_fx(cr, t);
     } else if (g_mode == FX_WINDOW_OPEN) {
         render_window_fx(cr, t, 1);
     } else if (g_mode == FX_WINDOW_CLOSE) {
@@ -714,20 +679,6 @@ static void start_window_fx_rect(int opening, double rx, double ry, double rw, d
     g_ry = ry;
     g_rw = rw;
     g_rh = rh;
-    g_hud_label[0] = '\0';
-    show_overlay();
-}
-
-static void trigger_minimize_fx(double x, double y, double w, double h) {
-    if (!g_win || !g_area) return;
-    if (w < 60.0 || h < 60.0) return;
-    load_accent_color(&g_ac_r, &g_ac_g, &g_ac_b);
-    g_mode = FX_MINIMIZE;
-    g_anim_ms = MINIMIZE_ANIM_MS;
-    g_rx = x;
-    g_ry = y;
-    g_rw = w;
-    g_rh = h;
     g_hud_label[0] = '\0';
     show_overlay();
 }
@@ -792,7 +743,7 @@ static gboolean on_hypr_event(GIOChannel *src, GIOCondition cond, gpointer data)
                 }
             }
         } else if (strncmp(line, "closewindow>>", 13) == 0) {
-            if (g_mode != FX_SNAP_HUD && g_mode != FX_MINIMIZE) {
+            if (g_mode != FX_SNAP_HUD) {
                 char norm[32] = {0};
                 normalize_addr(line + 13, norm, sizeof(norm));
                 double rx = 0, ry = 0, rw = 0, rh = 0;
@@ -841,11 +792,6 @@ static gboolean on_ipc_accept(GIOChannel *src, GIOCondition cond, gpointer data)
                 char *lp = lbl;
                 while (*lp && isspace((unsigned char)*lp)) lp++;
                 trigger_snap_hud(hx, hy, hw, hh, lp);
-            }
-        } else if (strncmp(buf, "MIN ", 4) == 0) {
-            double mx = 0, my = 0, mw = 0, mh = 0;
-            if (sscanf(buf + 4, "%lf %lf %lf %lf", &mx, &my, &mw, &mh) == 4 && mw >= 60.0 && mh >= 60.0) {
-                trigger_minimize_fx(mx, my, mw, mh);
             }
         }
     }
@@ -961,9 +907,6 @@ static int run_self_test(void) {
     g_mode = FX_WINDOW_OPEN;
     render_window_fx(cr, 0.45, 1);
 
-    g_mode = FX_MINIMIZE;
-    render_minimize_fx(cr, 0.4);
-
     g_mode = FX_SNAP_HUD;
     snprintf(g_hud_label, sizeof(g_hud_label), "MOITIÉ GAUCHE");
     render_snap_hud(cr, 200.0);
@@ -973,7 +916,7 @@ static int run_self_test(void) {
     cairo_surface_destroy(surf);
     if (st != CAIRO_STATUS_SUCCESS) return 8;
 
-    printf("PK-FX SELF-TEST OK (cyber_scan + minimal_frame + minimize + snap_hud)\n");
+    printf("PK-FX SELF-TEST OK (cyber_scan + minimal_frame + snap_hud)\n");
     return 0;
 }
 

@@ -488,7 +488,7 @@ def detect_window_edge(
 
 
 def is_point_in_topbar_buttons(win: Gtk.Widget, widget: Gtk.Widget, event: Any) -> bool:
-    """Retourne True si l'événement cible les contrôles de fenêtre (×, □, −) ou leur barre."""
+    """Retourne True si l'événement cible les contrôles de fenêtre (×, □) ou leur barre."""
     if not win.get_realized():
         return False
     if widget is win or not widget.get_has_window():
@@ -498,7 +498,7 @@ def is_point_in_topbar_buttons(win: Gtk.Widget, widget: Gtk.Widget, event: Any) 
         if not res:
             return False
         wx, wy = float(res[0]), float(res[1])
-    for attr in ("win_controls_box", "controls_box", "btn_close", "btn_fullscreen", "btn_minimize"):
+    for attr in ("win_controls_box", "controls_box", "btn_close", "btn_fullscreen"):
         target = getattr(win, attr, None)
         if target is None or not target.get_visible() or not target.get_realized():
             continue
@@ -677,29 +677,6 @@ class BaseMinimalViewerWindow(Gtk.Window):
         self.controls_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.controls_box.set_valign(Gtk.Align.CENTER)
         self.win_controls_box.pack_start(self.controls_box, False, False, 4)
-
-        self.btn_minimize = Gtk.Button(label="−")
-        self.btn_minimize.get_style_context().add_class("pk-win-btn")
-        self.btn_minimize.set_valign(Gtk.Align.CENTER)
-        self.btn_minimize.set_can_focus(False)
-        self.btn_minimize.set_tooltip_text("Réduire")
-        def _do_minimize(*_a: Any) -> None:
-            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("PROJECT_K_DRY_RUN") != "1":
-                for hw_py in (
-                    PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py",
-                    Path.home() / ".config" / "project_k" / "overlay-os" / "scripts" / "pk-hw.py",
-                ):
-                    if hw_py.is_file():
-                        subprocess.Popen(
-                            [sys.executable, str(hw_py), "minimize"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        return
-            self.iconify()
-
-        self.btn_minimize.connect("clicked", _do_minimize)
-        self.win_controls_box.pack_start(self.btn_minimize, False, False, 0)
 
         self.btn_fullscreen = Gtk.Button(label="□")
         self.btn_fullscreen.get_style_context().add_class("pk-win-btn")

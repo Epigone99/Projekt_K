@@ -163,7 +163,11 @@ browser {
     border-radius: var(--pk-radius) !important;
 }
 
-/* Contrôles de fenêtre complets (Réduire / Agrandir / Fermer) toujours accessibles */
+/* Contrôles de fenêtre (Agrandir / Fermer) — bouton réduire masqué */
+.titlebar-buttonbox .titlebar-min {
+    display: none !important;
+}
+
 .titlebar-buttonbox-container,
 .titlebar-buttonbox {
     display: flex !important;
@@ -172,7 +176,6 @@ browser {
     gap: 4px !important;
 }
 
-.titlebar-buttonbox .titlebar-min,
 .titlebar-buttonbox .titlebar-max,
 .titlebar-buttonbox .titlebar-restore,
 .titlebar-buttonbox .titlebar-close {
@@ -190,14 +193,12 @@ browser {
 
 :root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox-container,
 :root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox,
-:root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-min,
 :root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-max,
 :root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-restore,
 :root[zen-compact-mode="true"] #navigator-toolbox .titlebar-buttonbox .titlebar-close {
     visibility: inherit !important;
 }
 
-.titlebar-buttonbox .titlebar-min:hover,
 .titlebar-buttonbox .titlebar-max:hover,
 .titlebar-buttonbox .titlebar-restore:hover {
     background-color: color-mix(in srgb, var(--pk-accent, #ffffff) 16%, transparent) !important;

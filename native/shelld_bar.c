@@ -37,7 +37,6 @@ typedef struct {
 typedef struct {
     char address[64];
     char label[128];
-    int minimized;
     int active;
 } TaskItem;
 
@@ -541,7 +540,6 @@ static void apply_bar_css(void) {
         "button.pk-task-btn { background-image: none; background-color: rgba(%d, %d, %d, 0.62); color: %s; border: 1px solid rgba(%d, %d, %d, 0.16); border-radius: %dpx; padding: 2px 8px; min-height: 22px; font-size: 10px; font-weight: 600; box-shadow: none; }\n"
         "button.pk-task-btn:hover { background-color: rgba(%d, %d, %d, 0.12); border-color: rgba(%d, %d, %d, 0.34); color: %s; }\n"
         "button.pk-task-active { background-color: rgba(%d, %d, %d, 0.18); border-color: %s; color: %s; font-weight: bold; }\n"
-        "button.pk-task-minimized { background-color: rgba(%d, %d, %d, 0.38); border-color: rgba(%d, %d, %d, 0.10); color: %s; font-style: italic; }\n"
         "button.pk-bar-notif-unread { border-color: %s; background-color: rgba(%d, %d, %d, 0.16); color: %s; }\n"
         "button.pk-bar-notif-dnd { border-color: rgba(%d, %d, %d, 0.16); color: %s; }\n"
         "menu.pk-bar-menu { background-image: none; background-color: rgba(%d, %d, %d, 0.96); border: 1px solid rgba(%d, %d, %d, 0.34); border-radius: %dpx; padding: 4px; color: %s; font-family: \"JetBrains Mono\", monospace; font-size: 11px; }\n"
@@ -563,7 +561,6 @@ static void apply_bar_css(void) {
         t->panel_r, t->panel_g, t->panel_b, t->muted, t->ac_r, t->ac_g, t->ac_b, rad,
         t->ac_r, t->ac_g, t->ac_b, t->ac_r, t->ac_g, t->ac_b, t->fg,
         t->ac_r, t->ac_g, t->ac_b, t->accent, t->fg,
-        t->panel_r, t->panel_g, t->panel_b, t->ac_r, t->ac_g, t->ac_b, t->muted,
         t->accent, t->ac_r, t->ac_g, t->ac_b, t->accent,
         t->ac_r, t->ac_g, t->ac_b, t->muted,
         t->panel_r, t->panel_g, t->panel_b, t->ac_r, t->ac_g, t->ac_b, rad + 2, t->fg,
@@ -805,49 +802,12 @@ static void schedule_task_sync(guint delay_ms) {
     g_task_sync_id = g_timeout_add(delay_ms, on_coalesced_task_sync, NULL);
 }
 
-static gboolean on_task_btn_press(GtkWidget *w, GdkEventButton *ev, gpointer data) {
-    (void)w;
-    if (!ev || ev->button != 3) return FALSE;
-    int idx = GPOINTER_TO_INT(data);
-    if (idx < 0 || idx >= g_last_tasks_len) return FALSE;
-    const TaskItem *t = &g_last_tasks[idx];
-    char root[512], hw[600];
-    shelld_resolve_project_root(root, sizeof(root));
-    snprintf(hw, sizeof(hw), "%s/overlay-os/scripts/pk-hw.py", root);
-    if (access(hw, R_OK) != 0) {
-        const char *home = getenv("HOME");
-        if (home && *home) snprintf(hw, sizeof(hw), "%s/.config/project_k/overlay-os/scripts/pk-hw.py", home);
-    }
-    char *argv[] = {"python3", hw, "minimize", "--address", (char *)t->address, NULL};
-    shelld_spawn_detached(argv);
-    schedule_task_sync(120);
-    return TRUE;
-}
-
 static void on_task_btn_clicked(GtkButton *b, gpointer data) {
     (void)b;
     int idx = GPOINTER_TO_INT(data);
     if (idx < 0 || idx >= g_last_tasks_len) return;
     const TaskItem *t = &g_last_tasks[idx];
-    if (t->active) {
-        char root[512], hw[600];
-        shelld_resolve_project_root(root, sizeof(root));
-        snprintf(hw, sizeof(hw), "%s/overlay-os/scripts/pk-hw.py", root);
-        if (access(hw, R_OK) != 0) {
-            const char *home = getenv("HOME");
-            if (home && *home) snprintf(hw, sizeof(hw), "%s/.config/project_k/overlay-os/scripts/pk-hw.py", home);
-        }
-        char *argv[] = {"python3", hw, "minimize", "--address", (char *)t->address, NULL};
-        shelld_spawn_detached(argv);
-        schedule_task_sync(120);
-        return;
-    }
     char c1[192], c2[224];
-    if (t->minimized) {
-        snprintf(c1, sizeof(c1), "dispatch movetoworkspace %d,address:%s", g_active_ws, t->address);
-        snprintf(c2, sizeof(c2), "dispatch hl.dsp.window.move({ workspace = %d, window = \"address:%s\" })", g_active_ws, t->address);
-        (void)shelld_hypr_dispatch(c1, c2);
-    }
     snprintf(c1, sizeof(c1), "dispatch focuswindow address:%s", t->address);
     snprintf(c2, sizeof(c2), "dispatch hl.dsp.focus({ window = \"address:%s\" })", t->address);
     (void)shelld_hypr_dispatch(c1, c2);
@@ -870,14 +830,6 @@ static void refresh_tasks(void) {
         (void)shelld_json_get_string(act_buf, "address", act_addr, sizeof(act_addr));
     }
     if (!shelld_hypr_query("j/clients", cl_buf, sizeof(cl_buf))) return;
-
-    char min_map_buf[2048] = {0};
-    const char *home = getenv("HOME");
-    if (home && *home) {
-        char mp[512];
-        snprintf(mp, sizeof(mp), "%s/.cache/project_k/minimized_ws.json", home);
-        (void)shelld_read_file_text(mp, min_map_buf, sizeof(min_map_buf));
-    }
 
     TaskItem found[MAX_TASKS];
     int f_len = 0;
@@ -912,26 +864,14 @@ static void refresh_tasks(void) {
                 if (!is_ignored_task_client(title, cls)) {
                     const char *ws_p = strstr(slice, "\"workspace\"");
                     int ws_id = 0;
-                    char ws_name[64] = "";
                     if (ws_p) {
                         (void)shelld_json_get_int(ws_p, "id", &ws_id);
-                        (void)shelld_json_get_string(ws_p, "name", ws_name, sizeof(ws_name));
                     }
-                    int is_min = (strcmp(ws_name, "special:minimized") == 0);
-                    int include = 0;
-                    if (is_min) {
-                        int orig_ws = g_active_ws;
-                        if (min_map_buf[0] && addr[0]) (void)shelld_json_get_int(min_map_buf, addr, &orig_ws);
-                        include = (orig_ws == g_active_ws);
-                    } else {
-                        include = (ws_id == g_active_ws);
-                    }
-                    if (include) {
+                    if (ws_id == g_active_ws) {
                         TaskItem *it = &found[f_len++];
                         snprintf(it->address, sizeof(it->address), "%s", addr);
                         snprintf(it->label, sizeof(it->label), "%s", title[0] ? title : (cls[0] ? cls : "App"));
-                        it->minimized = is_min;
-                        it->active = (!is_min && act_addr[0] && strcmp(addr, act_addr) == 0);
+                        it->active = (act_addr[0] && strcmp(addr, act_addr) == 0);
                     }
                 }
             }
@@ -944,7 +884,6 @@ static void refresh_tasks(void) {
         for (int i = 0; i < f_len; i++) {
             if (strcmp(found[i].address, g_last_tasks[i].address) != 0 ||
                 strcmp(found[i].label, g_last_tasks[i].label) != 0 ||
-                found[i].minimized != g_last_tasks[i].minimized ||
                 found[i].active != g_last_tasks[i].active) { same = 0; break; }
         }
     }
@@ -959,7 +898,7 @@ static void refresh_tasks(void) {
 
     for (int i = 0; i < f_len; i++) {
         char disp_lbl[80];
-        const char *pref = g_last_tasks[i].minimized ? "⌄ " : (g_last_tasks[i].active ? "▸ " : "");
+        const char *pref = g_last_tasks[i].active ? "▸ " : "";
         char short_t[40];
         snprintf(short_t, sizeof(short_t), "%.13s%s", g_last_tasks[i].label, strlen(g_last_tasks[i].label) > 13 ? "…" : "");
         snprintf(disp_lbl, sizeof(disp_lbl), "%s%s", pref, short_t);
@@ -969,14 +908,10 @@ static void refresh_tasks(void) {
         gtk_style_context_add_class(ctx, "pk-task-btn");
         if (g_last_tasks[i].active) {
             gtk_style_context_add_class(ctx, "pk-task-active");
-            gtk_widget_set_tooltip_text(b, "Clic : réduire  ·  Clic droit : réduire");
-        } else if (g_last_tasks[i].minimized) {
-            gtk_style_context_add_class(ctx, "pk-task-minimized");
-            gtk_widget_set_tooltip_text(b, "Clic : restaurer");
+            gtk_widget_set_tooltip_text(b, "Fenêtre active");
         } else {
-            gtk_widget_set_tooltip_text(b, "Clic : afficher  ·  Clic droit : réduire");
+            gtk_widget_set_tooltip_text(b, "Clic : afficher");
         }
-        g_signal_connect(b, "button-press-event", G_CALLBACK(on_task_btn_press), GINT_TO_POINTER(i));
         g_signal_connect(b, "clicked", G_CALLBACK(on_task_btn_clicked), GINT_TO_POINTER(i));
         gtk_box_pack_start(GTK_BOX(g_tasks_box), b, FALSE, FALSE, 0);
     }

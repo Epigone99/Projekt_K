@@ -1601,33 +1601,11 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         t.join(timeout=1.5)
         self.assertEqual(received[0].decode("utf-8"), "HUD 8 48 708 844 MOITIÉ GAUCHE\n")
 
-        # Envoi de l'animation légère de réduction (MIN) + minimize_active_window dry-run
-        min_received: list[bytes] = []
-        srv2 = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
-        min_sock_p = self.troot / "fx_min.sock"
-        srv2.bind(str(min_sock_p))
-        srv2.listen(1)
-        srv2.settimeout(1.5)
-        def _accept_min() -> None:
-            try:
-                conn, _ = srv2.accept()
-                min_received.append(conn.recv(256))
-                conn.close()
-            finally:
-                srv2.close()
-        t2 = _thr.Thread(target=_accept_min, daemon=True)
-        t2.start()
-        with mock.patch.dict(os.environ, {"PROJECT_K_FX_SOCK_PATH": str(min_sock_p)}, clear=False):
-            self.assertTrue(pk_hw._notify_fx_minimize(100, 80, 640, 420))
-        t2.join(timeout=1.5)
-        self.assertEqual(min_received[0].decode("utf-8"), "MIN 100 80 640 420\n")
-        self.assertEqual(pk_hw.minimize_active_window(dry_run=True)["action"], "minimize")
-
         lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
         self.assertIn("pk-avatar", lua_txt)
         self.assertIn("snap-left", lua_txt)
         self.assertIn("snap-right", lua_txt)
-        self.assertIn("pk-hw.py minimize", lua_txt)
+        self.assertNotIn("pk-hw.py minimize", lua_txt)
         sp_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
         self.assertNotIn("carousel", sp_txt.lower())
         self.assertIn("SecondBrainStore", sp_txt)
@@ -1691,8 +1669,8 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertIn("fx.sock", fx_txt)
         self.assertIn("j/activewindow", fx_txt)
         self.assertIn("HUD ", fx_txt)
-        self.assertIn("MIN ", fx_txt)
-        self.assertIn("FX_MINIMIZE", fx_txt)
+        self.assertNotIn('strncmp(buf, "MIN "', fx_txt)
+        self.assertNotIn("FX_MINIMIZE", fx_txt)
         self.assertIn("cyber_scan", fx_txt)
         self.assertNotIn("BATS[]", fx_txt)
         self.assertNotIn("Vampire", fx_txt)
@@ -2853,10 +2831,10 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
             {"address": "0x3", "title": "Notes", "class": "pk_notes", "mapped": True, "workspace": {"id": -99, "name": "special:minimized"}},
             {"address": "0x4", "title": "PROJECT_K // AVATAR", "class": "pk-avatar.py", "mapped": True, "workspace": {"id": 1, "name": "1"}},
         ]
-        ws1 = bar_mod.filter_workspace_tasks(sample_clients, 1, {"0x3": 1}, active_addr="0x1")
-        self.assertEqual([t["address"] for t in ws1], ["0x1", "0x3"])
-        self.assertTrue(ws1[0]["active"] and ws1[1]["minimized"])
-        ws2 = bar_mod.filter_workspace_tasks(sample_clients, 2, {"0x3": 1}, active_addr="0x2")
+        ws1 = bar_mod.filter_workspace_tasks(sample_clients, 1, active_addr="0x1")
+        self.assertEqual([t["address"] for t in ws1], ["0x1"])
+        self.assertTrue(ws1[0]["active"])
+        ws2 = bar_mod.filter_workspace_tasks(sample_clients, 2, active_addr="0x2")
         self.assertEqual([t["address"] for t in ws2], ["0x2"])
 
         # 7. Wofi (flèche ▸ + transparence synchronisée) & noms .desktop simplifiés
@@ -3306,9 +3284,9 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         import subprocess
         import cairo
 
-        # 1. Hyprland Lua & conf : minimize natif, hide_special, unpin notify-center, slide rapide
+        # 1. Hyprland Lua & conf : pas de minimize custom, hide_special, unpin notify-center, slide rapide
         lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
-        self.assertIn('hl.on("window.minimize"', lua_txt)
+        self.assertNotIn('hl.on("window.minimize"', lua_txt)
         self.assertIn('hl.on("window.pin"', lua_txt)
         self.assertIn("hide_special_on_workspace_change = true", lua_txt)
         self.assertIn('style = "slide"', lua_txt)
@@ -3318,18 +3296,11 @@ class TestGTKWindowsLayoutAndFullscreen(_IsolatedAppSuiteCase):
         self.assertIn("hide_special_on_workspace_change = true", conf_txt)
         self.assertIn("animation = workspaces,  1, 1.9, pkExpoOut, slide", conf_txt)
 
-        # 2. pk-hw.py accepte --address en dry-run
-        hw_spec = importlib.util.spec_from_file_location("pk_hw_addr_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
-        assert hw_spec and hw_spec.loader
-        hw_mod = importlib.util.module_from_spec(hw_spec)
-        hw_spec.loader.exec_module(hw_mod)
-        mres = hw_mod.minimize_active_window(dry_run=True, address="0x1234")
-        self.assertTrue(mres.get("dry_run"))
-        self.assertEqual(mres.get("address"), "0x1234")
-
-        # 3. Zen Browser bouton réduire visible
+        # 2. Zen Browser : bouton réduire masqué, bouton agrandir visible
         zen_css = (REPO_ROOT / "zen-custom" / "userChrome.css").read_text(encoding="utf-8")
         self.assertIn(".titlebar-buttonbox .titlebar-min", zen_css)
+        self.assertIn("display: none !important;", zen_css)
+        self.assertIn(".titlebar-buttonbox .titlebar-max", zen_css)
         self.assertIn("display: inline-flex !important;", zen_css)
 
         # 4. Décodage async fond d'écran + cache par adresse FX + fermeture tiroir notif sur WS
@@ -4267,7 +4238,7 @@ Install Reason  : Installed as a dependency for another package
 
         ini_path = self.troot / "gtk3_settings.ini"
         ini_path.write_text(
-            "[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-decoration-layout=:minimize,maximize,close\n",
+            "[Settings]\ngtk-theme-name=Adwaita-dark\ngtk-decoration-layout=:maximize,close\n",
             encoding="utf-8",
         )
         empty_themes = self.troot / "empty_themes"
@@ -4276,7 +4247,7 @@ Install Reason  : Installed as a dependency for another package
         updated = ini_path.read_text(encoding="utf-8")
         self.assertIn("gtk-theme-name=Adwaita\n", updated)
         self.assertIn("gtk-application-prefer-dark-theme=1\n", updated)
-        self.assertIn("gtk-decoration-layout=:minimize,maximize,close\n", updated)
+        self.assertIn("gtk-decoration-layout=:maximize,close\n", updated)
         self.assertFalse(ensure_valid_gtk_dark_settings(ini_path, theme_dirs=(empty_themes,)))
 
     def test_zsh_theme_export_and_oh_my_zsh_theme_sync(self) -> None:
@@ -4346,8 +4317,10 @@ Install Reason  : Installed as a dependency for another package
             "#PersonalToolbar:not([customizing])",
             "opacity: 0;",
             "max-height: 0;",
-            ".titlebar-buttonbox .titlebar-min",
+            ".titlebar-buttonbox .titlebar-max",
             "display: inline-flex !important;",
+            ".titlebar-buttonbox .titlebar-min",
+            "display: none !important;",
         ):
             self.assertIn(needle, uc_txt, f"Missing Zen CSS guard: {needle}")
         self.assertNotIn("rgba(0, 0, 0, 0.65)", uc_txt)
@@ -4594,57 +4567,66 @@ Install Reason  : Installed as a dependency for another package
         self.assertEqual(res_fetch.returncode, 0)
         self.assertEqual(res_fetch.stdout, "")
 
-    def test_universal_minimize_safe_lua_hw_switch_bar_and_3d_apps(self) -> None:
+    def test_minimize_completely_removed_and_taskbar_focus_intact(self) -> None:
         import importlib.util
 
-        # 1. pk-hw.py: record_minimized_event (isolé) et minimize_active_window dry_run
-        hw_spec = importlib.util.spec_from_file_location("pk_hw_min_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
-        assert hw_spec and hw_spec.loader
-        hw_mod = importlib.util.module_from_spec(hw_spec)
-        hw_spec.loader.exec_module(hw_mod)
+        # 1. pk-hw.py: aucune fonction minimize restante
+        hw_txt = (REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py").read_text(encoding="utf-8")
+        for forbidden in ("minimize_active_window", "record_minimized_event", "restore_minimized", "_notify_fx_minimize"):
+            self.assertNotIn(forbidden, hw_txt)
 
-        min_map = self.troot / "minimized_ws.json"
-        with mock.patch.dict(os.environ, {"PROJECT_K_MINIMIZED_MAP": str(min_map)}):
-            with mock.patch.object(hw_mod, "_notify_fx_minimize") as fx_mock:
-                rec = hw_mod.record_minimized_event("0xabc123", ws_id=3, geom="10,20,640,480", dry_run=False)
-                self.assertEqual(rec["address"], "0xabc123")
-                self.assertEqual(rec["ws"], 3)
-                self.assertEqual(rec["geometry"], [10, 20, 640, 480])
-                fx_mock.assert_called_once_with(10, 20, 640, 480)
-            self.assertEqual(json.loads(min_map.read_text(encoding="utf-8")), {"0xabc123": 3})
-            self.assertEqual(hw_mod._read_minimized_origin("0xabc123"), 3)
-            self.assertTrue(hw_mod.minimize_active_window(dry_run=True)["dry_run"])
-
-        # 2. pk-switch.py: traduction Lua de movetoworkspacesilent
-        sw_spec = importlib.util.spec_from_file_location("pk_sw_min_t", str(REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py"))
+        # 2. pk-switch.py: traduction Lua de movetoworkspacesilent intacte, aucun special:minimized
+        sw_txt = (REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py").read_text(encoding="utf-8")
+        self.assertNotIn("special:minimized", sw_txt)
+        sw_spec = importlib.util.spec_from_file_location("pk_sw_clean_t", str(REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py"))
         assert sw_spec and sw_spec.loader
         sw_mod = importlib.util.module_from_spec(sw_spec)
         sw_spec.loader.exec_module(sw_mod)
-
         self.assertEqual(
             sw_mod._to_hypr_lua_dispatch("dispatch movetoworkspacesilent 2,address:0x1234"),
             'dispatch hl.dsp.window.move({ workspace = 2, silent = true, window = "address:0x1234" })',
         )
 
-        # 3. hyprland.lua: réduction Lua pure sans plugin binaire
+        # 3. hyprland.lua et hyprland.conf: aucun raccourci/hook minimize ni plugin binaire
         lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
-        for needle in ("pk_minimize_window", "mouse:274", "ALT + F9", "SHIFT + down"):
-            self.assertIn(needle, lua_txt)
-        self.assertNotIn("hl.plugin.load", lua_txt)
-        self.assertNotIn("pk-hypr-minimize", lua_txt)
+        conf_txt = (REPO_ROOT / "overlay-os" / "hyprland.conf").read_text(encoding="utf-8")
+        for forbidden in ("pk_minimize_window", "window.minimize", "special:minimized", "mouse:274", "ALT + F9", "SHIFT + down", "hl.plugin.load", "pk-hypr-minimize"):
+            self.assertNotIn(forbidden, lua_txt)
+        for forbidden in ("ALT, F9", "special:minimized", "minimized", "pk-hw.py minimize", "togglespecialworkspace, minimized"):
+            self.assertNotIn(forbidden, conf_txt)
+        self.assertIn(":maximize,close", lua_txt)
+        self.assertIn(":maximize,close", conf_txt)
         self.assertFalse((REPO_ROOT / "native" / "pk-hypr-minimize.cpp").exists())
         self.assertFalse((REPO_ROOT / "native" / "bin" / "pk-hypr-minimize.so").exists())
 
-        # 4. native/shelld_bar.c: MAX_TASKS 8 + clic droit réduire/restaurer
-        bar_c = (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8")
-        self.assertIn("#define MAX_TASKS 8", bar_c)
-        self.assertIn("on_task_btn_press", bar_c)
+        # 4. Applications GTK & 3D : aucun bouton réduire
+        for rel in (
+            "app/main.py",
+            "app/pk_viewer.py",
+            "overlay-os/spatial/pk-spatial3d.py",
+            "overlay-os/spatial/pk-netmap3d.py",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("btn_minimize", txt, rel)
+            self.assertNotIn("btn_min", txt, rel)
+            self.assertNotIn('set_tooltip_text("Réduire")', txt, rel)
 
-        # 5. Bouton − présent dans les 2 apps 3D
-        sp_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
-        nm_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-netmap3d.py").read_text(encoding="utf-8")
-        self.assertIn('btn_min = Gtk.Button(label="−")', sp_txt)
-        self.assertIn('btn_min = Gtk.Button(label="−")', nm_txt)
+        # 5. Barre C, FX C, barre Python : aucun code minimize, MAX_TASKS 8 intact
+        bar_c = (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8")
+        sfx_c = (REPO_ROOT / "native" / "shelld_fx.c").read_text(encoding="utf-8")
+        pfx_c = (REPO_ROOT / "native" / "pk-fx.c").read_text(encoding="utf-8")
+        bar_py = (REPO_ROOT / "overlay-os" / "bar" / "pk-bar.py").read_text(encoding="utf-8")
+        self.assertIn("#define MAX_TASKS 8", bar_c)
+        for txt, name in ((bar_c, "shelld_bar.c"), (sfx_c, "shelld_fx.c"), (pfx_c, "pk-fx.c"), (bar_py, "pk-bar.py")):
+            for forbidden in ("pk-task-minimized", "FX_MINIMIZE", "on_task_btn_press", "special:minimized", "minimized_ws.json"):
+                self.assertNotIn(forbidden, txt, f"{name}: {forbidden}")
+
+        # 6. Zen Browser & install_zen.py
+        zen_css = (REPO_ROOT / "zen-custom" / "userChrome.css").read_text(encoding="utf-8")
+        zen_inst = (REPO_ROOT / "zen-custom" / "install_zen.py").read_text(encoding="utf-8")
+        self.assertIn(".titlebar-buttonbox .titlebar-min {\n    display: none !important;\n}", zen_css)
+        self.assertIn(":maximize,close", zen_inst)
+        self.assertNotIn(":minimize,maximize,close", zen_inst)
 
 
 if __name__ == "__main__":

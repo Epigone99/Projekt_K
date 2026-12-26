@@ -687,11 +687,9 @@ _TASK_IGNORE_CLASSES = {
 def filter_workspace_tasks(
     clients: list[dict[str, Any]],
     active_ws: int,
-    minimized_origins: Optional[dict[str, int]] = None,
     active_addr: str = "",
 ) -> list[dict[str, Any]]:
-    """Filtre uniquement les fenêtres (actives ou réduites) du bureau `active_ws`."""
-    origins = minimized_origins or {}
+    """Filtre uniquement les fenêtres actives du bureau `active_ws`."""
     out: list[dict[str, Any]] = []
     for c in clients:
         if not isinstance(c, dict):
@@ -704,14 +702,8 @@ def filter_workspace_tasks(
             continue
         addr = str(c.get("address") or "").strip()
         ws_obj = c.get("workspace") if isinstance(c.get("workspace"), dict) else {}
-        ws_name = str(ws_obj.get("name") or "")
         ws_id = int(ws_obj.get("id", 0) or 0)
-        is_min = ws_name == "special:minimized"
-        if is_min:
-            orig_ws = int(origins.get(addr, active_ws) or active_ws)
-            if orig_ws != active_ws:
-                continue
-        elif ws_id != active_ws:
+        if ws_id != active_ws:
             continue
         label = (title or cls or "App").strip()
         out.append(
@@ -719,25 +711,11 @@ def filter_workspace_tasks(
                 "address": addr,
                 "label": label,
                 "class": cls,
-                "minimized": is_min,
-                "active": (not is_min) and bool(active_addr) and addr == active_addr,
+                "active": bool(active_addr) and addr == active_addr,
             }
         )
-    out.sort(key=lambda x: (1 if x["minimized"] else 0, x["label"].lower()))
+    out.sort(key=lambda x: x["label"].lower())
     return out
-
-
-def _read_minimized_origins() -> dict[str, int]:
-    env_p = os.environ.get("PROJECT_K_MINIMIZED_MAP", "").strip()
-    fp = Path(os.path.expanduser(env_p)) if env_p else (Path.home() / ".cache" / "project_k" / "minimized_ws.json")
-    try:
-        if fp.is_file():
-            raw = json.loads(fp.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return {str(k): int(v) for k, v in raw.items() if str(k)}
-    except Exception:
-        pass
-    return {}
 
 
 def query_hypr_true_fullscreen_fast() -> Optional[bool]:
@@ -1305,12 +1283,6 @@ class RetractableTopBar(Gtk.Window):
             color: {fg};
             font-weight: bold;
         }}
-        button.pk-task-minimized {{
-            background-color: rgba({pr}, {pg}, {pb}, 0.38);
-            border-color: rgba({ar}, {ag}, {ab}, 0.10);
-            color: {muted};
-            font-style: italic;
-        }}
         button.pk-bar-notif-unread {{
             border-color: {accent};
             background-color: rgba({ar}, {ag}, {ab}, 0.16);
@@ -1624,15 +1596,6 @@ class RetractableTopBar(Gtk.Window):
         addr = str(task.get("address") or "")
         if not addr:
             return
-        if task.get("active"):
-            hw_py = PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py"
-            if hw_py.is_file():
-                subprocess.Popen([sys.executable, str(hw_py), "minimize"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return
-        ws = max(1, int(getattr(self, "_active_ws", 1) or 1))
-        if task.get("minimized"):
-            if not _hypr_dispatch_fast(f"dispatch movetoworkspace {ws},address:{addr}"):
-                _hypr_dispatch_fast(f'dispatch hl.dsp.window.move({{ workspace = {ws}, window = "address:{addr}" }})')
         if not _hypr_dispatch_fast(f"dispatch focuswindow address:{addr}"):
             _hypr_dispatch_fast(f'dispatch hl.dsp.focus({{ window = "address:{addr}" }})')
         _hypr_dispatch_fast(f"dispatch alterzorder top,address:{addr}")
@@ -1650,8 +1613,8 @@ class RetractableTopBar(Gtk.Window):
         clients = _hypr_query_json_fast("j/clients")
         if not isinstance(clients, list):
             return
-        tasks = filter_workspace_tasks(clients, active_ws, _read_minimized_origins(), active_addr)[:5]
-        sig = tuple((t["address"], t["label"], t["minimized"], t["active"]) for t in tasks)
+        tasks = filter_workspace_tasks(clients, active_ws, active_addr)[:5]
+        sig = tuple((t["address"], t["label"], t["active"]) for t in tasks)
         if sig == self._tasks_sig:
             return
         self._tasks_sig = sig
@@ -1659,17 +1622,15 @@ class RetractableTopBar(Gtk.Window):
             self._tasks_box.remove(ch)
         for t in tasks:
             short = t["label"][:13] + ("…" if len(t["label"]) > 13 else "")
-            prefix = "⌄ " if t["minimized"] else ("▸ " if t["active"] else "")
+            prefix = "▸ " if t["active"] else ""
             b = Gtk.Button(label=f"{prefix}{short}")
             ctx = b.get_style_context()
             ctx.add_class("pk-task-btn")
             if t["active"]:
                 ctx.add_class("pk-task-active")
-            elif t["minimized"]:
-                ctx.add_class("pk-task-minimized")
             b.set_can_focus(False)
             b.set_tooltip_text(
-                f"{t['label']} — cliquer pour {'restaurer' if t['minimized'] else ('minimiser' if t['active'] else 'afficher')}"
+                f"{t['label']} — {'fenêtre active' if t['active'] else 'cliquer pour afficher'}"
             )
             b.connect("clicked", lambda *_a, item=t: self._on_task_clicked(item))
             self._tasks_box.pack_start(b, False, False, 0)

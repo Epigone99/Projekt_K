@@ -335,7 +335,7 @@ def deploy_to_profile(
     if home_dir is not None:
         fp_zen_cfg = home_dir.resolve() / ".var" / "app" / "app.zen_browser.zen" / "config"
         if (home_dir.resolve() / ".var" / "app" / "app.zen_browser.zen").is_dir():
-            settings_ini = "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-decoration-layout=:minimize,maximize,close\n"
+            settings_ini = "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-decoration-layout=:maximize,close\n"
             for gtk_sub in ("gtk-3.0", "gtk-4.0"):
                 cfg_d = fp_zen_cfg / gtk_sub
                 cfg_d.mkdir(parents=True, exist_ok=True)

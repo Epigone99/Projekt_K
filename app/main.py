@@ -461,29 +461,6 @@ class ProjectKWindow(Gtk.Window):
         self.btn_settings.connect("clicked", lambda *_: self.toggle_settings())
         self.win_controls_box.pack_start(self.btn_settings, False, False, 2)
 
-        self.btn_minimize = Gtk.Button(label="−")
-        self.btn_minimize.set_tooltip_text("Réduire")
-        self.btn_minimize.set_valign(Gtk.Align.CENTER)
-        self.btn_minimize.set_can_focus(False)
-        self.btn_minimize.get_style_context().add_class("pk-win-btn")
-        def _do_minimize(*_a: Any) -> None:
-            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("PROJECT_K_DRY_RUN") != "1":
-                for hw_py in (
-                    PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py",
-                    Path.home() / ".config" / "project_k" / "overlay-os" / "scripts" / "pk-hw.py",
-                ):
-                    if hw_py.is_file():
-                        subprocess.Popen(
-                            [sys.executable, str(hw_py), "minimize"],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                        return
-            self.iconify()
-
-        self.btn_minimize.connect("clicked", _do_minimize)
-        self.win_controls_box.pack_start(self.btn_minimize, False, False, 0)
-
         self.btn_fullscreen = Gtk.Button(label="□")
         self.btn_fullscreen.set_tooltip_text("Plein écran (F11)")
         self.btn_fullscreen.set_valign(Gtk.Align.CENTER)

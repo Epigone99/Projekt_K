@@ -363,9 +363,8 @@ def focus_window_entry(entry: Dict[str, Any], active_ws_id: Optional[int] = None
     if not addr:
         return False
     ws_id = int(entry.get("ws_id") or 0)
-    ws_name = str(entry.get("ws_name") or "")
     cmds: List[str] = []
-    if ws_id < 0 or ws_name == "special:minimized":
+    if ws_id < 0:
         target_ws = active_ws_id if (active_ws_id and active_ws_id > 0) else 1
         cmds.append(f"dispatch movetoworkspacesilent {target_ws},address:{addr}")
     elif ws_id > 0 and (active_ws_id is None or ws_id != active_ws_id):

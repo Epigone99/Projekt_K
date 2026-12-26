@@ -328,11 +328,6 @@ def _notify_fx_hud(x: int, y: int, w: int, h: int, label: str = "") -> bool:
     return _send_fx_line(f"HUD {int(x)} {int(y)} {int(w)} {int(h)} {clean_lbl}")
 
 
-def _notify_fx_minimize(x: int, y: int, w: int, h: int) -> bool:
-    """Déclenche l'animation légère de réduction (`MIN`) dans `pk-fx`."""
-    return _send_fx_line(f"MIN {int(x)} {int(y)} {int(w)} {int(h)}")
-
-
 _NON_WINDOW_TITLES = {
     "PROJECT_K // AVATAR",
     "PROJECT_K // BAR",
@@ -363,149 +358,6 @@ def is_ignorable_overlay_window(win: Dict[str, Any]) -> bool:
     if cls in _NON_WINDOW_CLASSES:
         return True
     return False
-
-
-def _minimized_map_path() -> Path:
-    env_p = os.environ.get("PROJECT_K_MINIMIZED_MAP", "").strip()
-    if env_p:
-        return Path(os.path.expanduser(env_p))
-    return Path.home() / ".cache" / "project_k" / "minimized_ws.json"
-
-
-def _record_minimized_origin(address: str, ws_id: int) -> None:
-    if not address:
-        return
-    fp = _minimized_map_path()
-    try:
-        data = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else {}
-        if not isinstance(data, dict):
-            data = {}
-    except Exception:
-        data = {}
-    data[str(address)] = max(1, int(ws_id))
-    try:
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    except OSError:
-        pass
-
-
-def _read_minimized_origin(address: str) -> int:
-    if not address:
-        return 1
-    fp = _minimized_map_path()
-    try:
-        data = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else {}
-        if isinstance(data, dict):
-            val = data.get(str(address))
-            if isinstance(val, int) and val >= 1:
-                return val
-    except Exception:
-        pass
-    return 1
-
-
-def record_minimized_event(
-    address: str,
-    ws_id: int = 1,
-    geom: Optional[str] = None,
-    dry_run: bool = False,
-) -> Dict[str, Any]:
-    """Enregistre le bureau d'origine et déclenche l'animation `pk-fx` après un `window.minimize` Lua natif."""
-    addr = (address or "").strip()
-    if addr and not addr.startswith("0x"):
-        addr = f"0x{addr}"
-    ws = max(1, int(ws_id or 1))
-    parsed_geom: Optional[List[int]] = None
-    if geom:
-        try:
-            parts = [int(float(p.strip())) for p in str(geom).split(",")]
-            if len(parts) == 4:
-                parsed_geom = parts
-        except ValueError:
-            parsed_geom = None
-    if not dry_run:
-        if addr:
-            _record_minimized_origin(addr, ws)
-        if parsed_geom is not None:
-            _notify_fx_minimize(*parsed_geom)
-    return {
-        "action": "record-minimized",
-        "address": addr,
-        "ws": ws,
-        "geometry": parsed_geom,
-        "dry_run": bool(dry_run),
-    }
-
-
-def minimize_active_window(dry_run: bool = False, address: Optional[str] = None) -> Dict[str, Any]:
-    """Réduit proprement la fenêtre active (ou ciblée via `address`) vers `special:minimized` avec animation légère."""
-    if dry_run:
-        return {"action": "minimize", "address": address or "", "geometry": [200, 150, 800, 500], "dry_run": True}
-    target_addr = (address or "").strip()
-    if target_addr and not target_addr.startswith("0x"):
-        target_addr = f"0x{target_addr}"
-
-    win: Dict[str, Any] = {}
-    if target_addr:
-        clients = _hypr_query_json(b"j/clients") or []
-        if isinstance(clients, list):
-            for c in clients:
-                if isinstance(c, dict) and str(c.get("address") or "").strip().lower() == target_addr.lower():
-                    win = c
-                    break
-        if not win:
-            return {"action": "minimize", "ok": False, "reason": "window_not_found", "address": target_addr}
-    else:
-        raw_win = _hypr_query_json(b"j/activewindow") or {}
-        if isinstance(raw_win, dict):
-            win = raw_win
-
-    if not win or not win.get("address"):
-        return {"action": "minimize", "ok": False, "reason": "no_active_window"}
-    if is_ignorable_overlay_window(win):
-        return {"action": "minimize", "ok": False, "reason": "ignored_overlay_window"}
-    addr = str(win.get("address") or "")
-    ws_obj = win.get("workspace") if isinstance(win.get("workspace"), dict) else {}
-    ws_name = str(ws_obj.get("name") or "")
-    # Toggle restore si la fenêtre ciblée est déjà réduite
-    if ws_name == "special:minimized":
-        orig_ws = _read_minimized_origin(addr)
-        ok = _hypr_dispatch_cmd(
-            f'dispatch hl.dsp.window.move({{ workspace = {orig_ws}, window = "address:{addr}" }})'
-        )
-        if not ok:
-            ok = _hypr_dispatch_cmd(f"dispatch movetoworkspace {orig_ws},address:{addr}")
-        return {"action": "restore", "ok": bool(ok), "address": addr, "workspace": orig_ws}
-
-    orig_ws = int(ws_obj.get("id", 1) or 1)
-    if orig_ws >= 1:
-        _record_minimized_origin(addr, orig_ws)
-    at = win.get("at") if isinstance(win.get("at"), (list, tuple)) else [200, 150]
-    sz = win.get("size") if isinstance(win.get("size"), (list, tuple)) else [800, 500]
-    x, y, w, h = int(at[0]), int(at[1]), int(sz[0]), int(sz[1])
-    _notify_fx_minimize(x, y, w, h)
-    if target_addr:
-        ok = _hypr_dispatch_cmd(
-            f'dispatch hl.dsp.window.move({{ workspace = "special:minimized", silent = true, window = "address:{addr}" }})'
-        )
-        if not ok:
-            ok = _hypr_dispatch_cmd(f"dispatch movetoworkspacesilent special:minimized,address:{addr}")
-    else:
-        ok = _hypr_dispatch_cmd('dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })')
-        if not ok:
-            ok = _hypr_dispatch_cmd("dispatch movetoworkspacesilent special:minimized")
-    return {"action": "minimize", "ok": bool(ok), "address": addr, "geometry": [x, y, w, h]}
-
-
-def restore_minimized(dry_run: bool = False) -> Dict[str, Any]:
-    """Affiche ou masque l'espace des fenêtres réduites (`special:minimized`)."""
-    if dry_run:
-        return {"action": "restore-minimized", "dry_run": True}
-    ok = _hypr_dispatch_cmd("dispatch togglespecialworkspace minimized")
-    if not ok:
-        ok = _hypr_dispatch_cmd('dispatch hl.dsp.workspace.toggle_special({ name = "minimized" })')
-    return {"action": "restore-minimized", "ok": bool(ok)}
 
 
 def snap_active_window(action: str, dry_run: bool = False) -> Dict[str, Any]:
@@ -590,17 +442,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "snap-right",
             "snap-up",
             "snap-down",
-            "minimize",
-            "record-minimized",
-            "restore-minimized",
             "status",
         ],
     )
     parser.add_argument("--init", action="store_true", help="Initialiser le profil matériel une seule fois si absent")
     parser.add_argument("--refresh", action="store_true", help="Forcer une nouvelle détection matérielle")
-    parser.add_argument("--address", type=str, default=None, help="Adresse Hyprland explicite (ex: 0x...) pour minimize")
-    parser.add_argument("--ws", type=int, default=1, help="Bureau d'origine pour record-minimized")
-    parser.add_argument("--geom", type=str, default=None, help="Géométrie x,y,w,h pour l'animation de record-minimized")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", "--check", dest="self_test", action="store_true")
     args = parser.parse_args(argv)
@@ -697,18 +543,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.action in ("snap-left", "snap-right", "snap-up", "snap-down"):
         res = snap_active_window(args.action, dry_run=dry)
-        print(json.dumps(res, ensure_ascii=False))
-        return 0
-    if args.action == "minimize":
-        res = minimize_active_window(dry_run=dry, address=args.address)
-        print(json.dumps(res, ensure_ascii=False))
-        return 0
-    if args.action == "record-minimized":
-        res = record_minimized_event(args.address or "", ws_id=args.ws, geom=args.geom, dry_run=dry)
-        print(json.dumps(res, ensure_ascii=False))
-        return 0
-    if args.action == "restore-minimized":
-        res = restore_minimized(dry_run=dry)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     return 0
