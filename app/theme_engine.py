@@ -77,6 +77,9 @@ def default_settings_dict() -> Dict[str, Any]:
         "accent_secondary": "",
         "window_opacity": 0.84,
         "show_hidden_files": False,
+        "file_view_mode": "list",
+        "show_preview_pane": True,
+        "show_terminal_panel": False,
         "compartments_root": "~/Project_K_Data",
         "file_openers": {
             "default_text": "builtin",
@@ -1372,6 +1375,195 @@ class ThemeEngine:
             color: {c['fg_muted']};
             font-size: 9.5px;
             font-weight: bold;
+        }}
+        .pk-toolbar {{
+            padding: 4px 10px 6px 10px;
+            border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        .pk-action-bar {{
+            background-color: rgba({pr}, {pgr}, {pb}, {min(0.92, elev_a + 0.06):.2f});
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
+            border-radius: {card_rad}px;
+            padding: 5px 10px;
+            margin: 2px 0px;
+        }}
+        .pk-trash-banner {{
+            background-color: rgba(239, 68, 68, 0.12);
+            border: 1px solid rgba(239, 68, 68, 0.34);
+            border-radius: {card_rad}px;
+            padding: 6px 12px;
+            margin: 2px 0px;
+        }}
+        .pk-status-bar {{
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.24, opacity * 0.44):.2f});
+            border-top: 1px solid rgba({ar}, {ag}, {ab}, 0.08);
+            padding: 2px 8px;
+            min-height: 22px;
+        }}
+        .pk-col-header {{
+            border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.10);
+            padding: 2px 8px;
+            margin-bottom: 2px;
+        }}
+        button.pk-col-hdr-btn {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+            text-shadow: none;
+            color: rgba({fr}, {fg_c}, {fb}, 0.56);
+            font-size: 9.5px;
+            font-weight: bold;
+            letter-spacing: 0.9px;
+            padding: 3px 4px;
+            min-height: 20px;
+            min-width: 0px;
+        }}
+        button.pk-col-hdr-btn:hover {{
+            color: {c['accent']};
+        }}
+        .pk-row-compact {{
+            background-color: transparent;
+            border: none;
+            border-radius: {max(3, pill_rad - 2)}px;
+            padding: 1px 6px;
+            margin: 0px;
+            min-height: 22px;
+        }}
+        .pk-row-compact:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        .pk-row-compact.pk-row-selected {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.17);
+            box-shadow: inset 2px 0px 0px {c['accent']};
+        }}
+        .pk-grid-card {{
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.18, opacity * 0.28):.2f});
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.09);
+            border-radius: {card_rad}px;
+            padding: 8px 6px;
+        }}
+        .pk-grid-card:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.10);
+            border-color: rgba({ar}, {ag}, {ab}, 0.24);
+        }}
+        .pk-grid-card.pk-row-selected {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.18);
+            border-color: {c['accent']};
+            box-shadow: inset 0px 0px 0px 1px {c['accent']};
+        }}
+        .pk-grid-label {{
+            color: {c['fg']};
+            font-size: 11px;
+        }}
+        .pk-grid-sub {{
+            color: rgba({fr}, {fg_c}, {fb}, 0.52);
+            font-size: 9.5px;
+        }}
+        .pk-preview-pane {{
+            background-color: rgba({pr}, {pgr}, {pb}, {max(0.22, opacity * 0.36):.2f});
+            border-left: 1px solid rgba({ar}, {ag}, {ab}, 0.10);
+            padding: 10px 10px;
+        }}
+        .pk-preview-card {{
+            background-color: rgba(0, 0, 0, 0.24);
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.10);
+            border-radius: {card_rad}px;
+            padding: 8px;
+        }}
+        .pk-preview-text {{
+            background-color: rgba(0, 0, 0, 0.22);
+            color: {c['fg']};
+            font-family: monospace;
+            font-size: 10px;
+        }}
+        .pk-prop-key {{
+            color: rgba({fr}, {fg_c}, {fb}, 0.54);
+            font-size: 10px;
+            font-weight: bold;
+        }}
+        .pk-prop-val {{
+            color: {c['fg']};
+            font-size: 10.5px;
+        }}
+        .pk-drive-row {{
+            background-color: transparent;
+            border: none;
+            border-radius: {pill_rad}px;
+            padding: 3px 4px;
+            margin: 1px 0px;
+        }}
+        .pk-drive-row:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        .pk-drive-meta {{
+            color: rgba({fr}, {fg_c}, {fb}, 0.52);
+            font-size: 9px;
+        }}
+        .pk-drive-bar trough {{
+            min-height: 3px;
+            background-color: rgba({ar}, {ag}, {ab}, 0.16);
+            border-radius: 99px;
+        }}
+        .pk-drive-bar progress {{
+            min-height: 3px;
+            background-color: {c['accent']};
+            border-radius: 99px;
+        }}
+        button.pk-eject-btn {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+            color: rgba({fr}, {fg_c}, {fb}, 0.60);
+            padding: 2px 5px;
+            min-height: 20px;
+            min-width: 22px;
+            border-radius: {pill_rad}px;
+        }}
+        button.pk-eject-btn:hover {{
+            background-color: rgba(239, 68, 68, 0.22);
+            color: #f87171;
+        }}
+        .pk-drop-hover {{
+            border: 1px dashed {c['accent']};
+            background-color: rgba({ar}, {ag}, {ab}, 0.16);
+        }}
+        .pk-mode-badge {{
+            color: {c['accent']};
+            background-color: rgba({ar}, {ag}, {ab}, 0.12);
+            border: none;
+            border-radius: {pill_rad}px;
+            padding: 1px 6px;
+            font-size: 8.5px;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+        }}
+        .pk-props-dialog {{
+            background-color: rgba({r}, {gr}, {b}, {max(0.86, opacity):.2f});
+            color: {c['fg']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.22);
+            border-radius: {card_rad}px;
+        }}
+        .pk-props-content {{
+            padding: 12px 14px;
+        }}
+        button.pk-sel-check {{
+            background-image: none;
+            background-color: transparent;
+            border: none;
+            box-shadow: none;
+            color: rgba({fr}, {fg_c}, {fb}, 0.45);
+            padding: 0px 3px;
+            min-width: 20px;
+            min-height: 20px;
+            font-size: 12px;
+        }}
+        button.pk-sel-check:hover {{
+            color: {c['accent']};
+        }}
+        button.pk-sel-check-active {{
+            color: {c['accent']};
         }}
         """
 
