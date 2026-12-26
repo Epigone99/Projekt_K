@@ -20,7 +20,7 @@
 #define BAR_COLLAPSED_H 4
 #define BAR_EXPANDED_H 40
 #define MAX_WS_BTNS 24
-#define MAX_TASKS 5
+#define MAX_TASKS 8
 
 static const char *FR_DAYS[7] = {"DIM", "LUN", "MAR", "MER", "JEU", "VEN", "SAM"};
 static const char *FR_MONTHS[12] = {"JAN", "FÉV", "MAR", "AVR", "MAI", "JUIN", "JUIL", "AOÛ", "SEP", "OCT", "NOV", "DÉC"};
@@ -805,6 +805,25 @@ static void schedule_task_sync(guint delay_ms) {
     g_task_sync_id = g_timeout_add(delay_ms, on_coalesced_task_sync, NULL);
 }
 
+static gboolean on_task_btn_press(GtkWidget *w, GdkEventButton *ev, gpointer data) {
+    (void)w;
+    if (!ev || ev->button != 3) return FALSE;
+    int idx = GPOINTER_TO_INT(data);
+    if (idx < 0 || idx >= g_last_tasks_len) return FALSE;
+    const TaskItem *t = &g_last_tasks[idx];
+    char root[512], hw[600];
+    shelld_resolve_project_root(root, sizeof(root));
+    snprintf(hw, sizeof(hw), "%s/overlay-os/scripts/pk-hw.py", root);
+    if (access(hw, R_OK) != 0) {
+        const char *home = getenv("HOME");
+        if (home && *home) snprintf(hw, sizeof(hw), "%s/.config/project_k/overlay-os/scripts/pk-hw.py", home);
+    }
+    char *argv[] = {"python3", hw, "minimize", "--address", (char *)t->address, NULL};
+    shelld_spawn_detached(argv);
+    schedule_task_sync(120);
+    return TRUE;
+}
+
 static void on_task_btn_clicked(GtkButton *b, gpointer data) {
     (void)b;
     int idx = GPOINTER_TO_INT(data);
@@ -948,8 +967,16 @@ static void refresh_tasks(void) {
         gtk_widget_set_can_focus(b, FALSE);
         GtkStyleContext *ctx = gtk_widget_get_style_context(b);
         gtk_style_context_add_class(ctx, "pk-task-btn");
-        if (g_last_tasks[i].active) gtk_style_context_add_class(ctx, "pk-task-active");
-        else if (g_last_tasks[i].minimized) gtk_style_context_add_class(ctx, "pk-task-minimized");
+        if (g_last_tasks[i].active) {
+            gtk_style_context_add_class(ctx, "pk-task-active");
+            gtk_widget_set_tooltip_text(b, "Clic : réduire  ·  Clic droit : réduire");
+        } else if (g_last_tasks[i].minimized) {
+            gtk_style_context_add_class(ctx, "pk-task-minimized");
+            gtk_widget_set_tooltip_text(b, "Clic : restaurer");
+        } else {
+            gtk_widget_set_tooltip_text(b, "Clic : afficher  ·  Clic droit : réduire");
+        }
+        g_signal_connect(b, "button-press-event", G_CALLBACK(on_task_btn_press), GINT_TO_POINTER(i));
         g_signal_connect(b, "clicked", G_CALLBACK(on_task_btn_clicked), GINT_TO_POINTER(i));
         gtk_box_pack_start(GTK_BOX(g_tasks_box), b, FALSE, FALSE, 0);
     }

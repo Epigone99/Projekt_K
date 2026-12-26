@@ -1740,6 +1740,23 @@ class SpatialRoomWindow(Gtk.Window):
         btn_close.connect("clicked", lambda *_: self.destroy())
         bar.pack_end(btn_close, False, False, 0)
 
+        btn_min = Gtk.Button(label="−")
+        btn_min.get_style_context().add_class("sb-pill")
+        btn_min.set_can_focus(False)
+        btn_min.set_tooltip_text("Réduire")
+        def _do_min(_b: Gtk.Button) -> None:
+            if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and os.environ.get("PROJECT_K_DRY_RUN") != "1":
+                for hw_py in (
+                    PROJECT_ROOT / "overlay-os" / "scripts" / "pk-hw.py",
+                    Path.home() / ".config" / "project_k" / "overlay-os" / "scripts" / "pk-hw.py",
+                ):
+                    if hw_py.is_file():
+                        subprocess.Popen([sys.executable, str(hw_py), "minimize"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return
+            self.iconify()
+        btn_min.connect("clicked", _do_min)
+        bar.pack_end(btn_min, False, False, 0)
+
         btn_netmap = Gtk.Button(label="◉ Réseau 3D")
         btn_netmap.get_style_context().add_class("sb-pill")
         btn_netmap.set_can_focus(False)

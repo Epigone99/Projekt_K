@@ -217,10 +217,16 @@ def _hypr_dispatch_cmd(cmd: str) -> bool:
         except Exception:
             pass
     if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        parts = cmd.split(" ", 2)
-        if parts[0] == "dispatch" and len(parts) >= 2:
-            rc = subprocess.run(["hyprctl", "dispatch", *parts[1:]], capture_output=True, timeout=1.0).returncode
-            return rc == 0
+        parts = cmd.split(" ", 1)
+        if parts[0] == "dispatch" and len(parts) == 2:
+            rest = parts[1].strip()
+            if rest.startswith("hl.dsp."):
+                argv = ["hyprctl", "dispatch", rest]
+            else:
+                argv = ["hyprctl", "dispatch", *rest.split(" ", 1)]
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=1.0)
+            out_low = ((proc.stdout or "") + (proc.stderr or "")).lower()
+            return proc.returncode == 0 and "error:" not in out_low and "dispatch in lua" not in out_low
     return False
 
 
@@ -384,6 +390,54 @@ def _record_minimized_origin(address: str, ws_id: int) -> None:
         pass
 
 
+def _read_minimized_origin(address: str) -> int:
+    if not address:
+        return 1
+    fp = _minimized_map_path()
+    try:
+        data = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else {}
+        if isinstance(data, dict):
+            val = data.get(str(address))
+            if isinstance(val, int) and val >= 1:
+                return val
+    except Exception:
+        pass
+    return 1
+
+
+def record_minimized_event(
+    address: str,
+    ws_id: int = 1,
+    geom: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Enregistre le bureau d'origine et déclenche l'animation `pk-fx` après un `window.minimize` Lua natif."""
+    addr = (address or "").strip()
+    if addr and not addr.startswith("0x"):
+        addr = f"0x{addr}"
+    ws = max(1, int(ws_id or 1))
+    parsed_geom: Optional[List[int]] = None
+    if geom:
+        try:
+            parts = [int(float(p.strip())) for p in str(geom).split(",")]
+            if len(parts) == 4:
+                parsed_geom = parts
+        except ValueError:
+            parsed_geom = None
+    if not dry_run:
+        if addr:
+            _record_minimized_origin(addr, ws)
+        if parsed_geom is not None:
+            _notify_fx_minimize(*parsed_geom)
+    return {
+        "action": "record-minimized",
+        "address": addr,
+        "ws": ws,
+        "geometry": parsed_geom,
+        "dry_run": bool(dry_run),
+    }
+
+
 def minimize_active_window(dry_run: bool = False, address: Optional[str] = None) -> Dict[str, Any]:
     """Réduit proprement la fenêtre active (ou ciblée via `address`) vers `special:minimized` avec animation légère."""
     if dry_run:
@@ -413,6 +467,17 @@ def minimize_active_window(dry_run: bool = False, address: Optional[str] = None)
         return {"action": "minimize", "ok": False, "reason": "ignored_overlay_window"}
     addr = str(win.get("address") or "")
     ws_obj = win.get("workspace") if isinstance(win.get("workspace"), dict) else {}
+    ws_name = str(ws_obj.get("name") or "")
+    # Toggle restore si la fenêtre ciblée est déjà réduite
+    if ws_name == "special:minimized":
+        orig_ws = _read_minimized_origin(addr)
+        ok = _hypr_dispatch_cmd(
+            f'dispatch hl.dsp.window.move({{ workspace = {orig_ws}, window = "address:{addr}" }})'
+        )
+        if not ok:
+            ok = _hypr_dispatch_cmd(f"dispatch movetoworkspace {orig_ws},address:{addr}")
+        return {"action": "restore", "ok": bool(ok), "address": addr, "workspace": orig_ws}
+
     orig_ws = int(ws_obj.get("id", 1) or 1)
     if orig_ws >= 1:
         _record_minimized_origin(addr, orig_ws)
@@ -421,19 +486,15 @@ def minimize_active_window(dry_run: bool = False, address: Optional[str] = None)
     x, y, w, h = int(at[0]), int(at[1]), int(sz[0]), int(sz[1])
     _notify_fx_minimize(x, y, w, h)
     if target_addr:
-        ok = _hypr_dispatch_cmd(f"dispatch movetoworkspacesilent special:minimized,address:{addr}")
+        ok = _hypr_dispatch_cmd(
+            f'dispatch hl.dsp.window.move({{ workspace = "special:minimized", silent = true, window = "address:{addr}" }})'
+        )
         if not ok:
-            ok = _hypr_dispatch_cmd(
-                f'dispatch hl.dsp.window.move({{ workspace = "special:minimized", silent = true, window = "address:{addr}" }})'
-            )
+            ok = _hypr_dispatch_cmd(f"dispatch movetoworkspacesilent special:minimized,address:{addr}")
     else:
-        ok = _hypr_dispatch_cmd("dispatch movetoworkspacesilent special:minimized")
+        ok = _hypr_dispatch_cmd('dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })')
         if not ok:
-            ok = _hypr_dispatch_cmd('dispatch hl.dsp.window.move({ workspace = "special:minimized", silent = true })')
-    if not ok and shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        arg = f"special:minimized,address:{addr}" if target_addr else "special:minimized"
-        rc = subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", arg], capture_output=True, timeout=1.0).returncode
-        ok = rc == 0
+            ok = _hypr_dispatch_cmd("dispatch movetoworkspacesilent special:minimized")
     return {"action": "minimize", "ok": bool(ok), "address": addr, "geometry": [x, y, w, h]}
 
 
@@ -530,6 +591,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "snap-up",
             "snap-down",
             "minimize",
+            "record-minimized",
             "restore-minimized",
             "status",
         ],
@@ -537,6 +599,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--init", action="store_true", help="Initialiser le profil matériel une seule fois si absent")
     parser.add_argument("--refresh", action="store_true", help="Forcer une nouvelle détection matérielle")
     parser.add_argument("--address", type=str, default=None, help="Adresse Hyprland explicite (ex: 0x...) pour minimize")
+    parser.add_argument("--ws", type=int, default=1, help="Bureau d'origine pour record-minimized")
+    parser.add_argument("--geom", type=str, default=None, help="Géométrie x,y,w,h pour l'animation de record-minimized")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--self-test", "--check", dest="self_test", action="store_true")
     args = parser.parse_args(argv)
@@ -637,6 +701,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.action == "minimize":
         res = minimize_active_window(dry_run=dry, address=args.address)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if args.action == "record-minimized":
+        res = record_minimized_event(args.address or "", ws_id=args.ws, geom=args.geom, dry_run=dry)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     if args.action == "restore-minimized":

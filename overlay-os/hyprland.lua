@@ -370,16 +370,32 @@ hl.on("window.pin", function(win)
     end
 end)
 
--- Réduction native universelle (bouton − GTK/Zen/Kitty/Electron via xdg_toplevel::set_minimized)
-hl.on("window.minimize", function(win)
+-- Réduction instantanée 100% Lua pur (zéro plugin binaire) vers `special:minimized`
+local function pk_minimize_window(win)
     if not win then return end
     if pk_is_overlay_title(win.title or "") then return end
+    local ws = win.workspace
+    local ws_name = (ws and ws.name) or ""
+    if ws_name == "special:minimized" then return end
+    local ws_id = (ws and ws.id) or 1
     local addr = win.address or ""
-    if addr ~= "" then
-        hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize --address " .. addr)
-    else
-        hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize")
+    local geom = ""
+    if win.at and win.size then
+        local ax = win.at.x or win.at[1] or 200
+        local ay = win.at.y or win.at[2] or 150
+        local sw = win.size.x or win.size[1] or 800
+        local sh = win.size.y or win.size[2] or 500
+        geom = string.format(" --geom %d,%d,%d,%d", math.floor(ax), math.floor(ay), math.floor(sw), math.floor(sh))
     end
+    hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", silent = true, window = win }))
+    if addr ~= "" then
+        hl.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py record-minimized --address " .. addr .. " --ws " .. tostring(ws_id) .. geom)
+    end
+end
+
+hl.on("window.minimize", function(win, minimized)
+    if minimized == false then return end
+    pk_minimize_window(win)
 end)
 
 -- ─── Raccourcis clavier (alignés sur tes raccourcis Ubuntu + Project_K) ─
@@ -425,8 +441,8 @@ hl.bind(mainMod .. " + X", hl.dsp.window.close())
 hl.bind("CTRL + SHIFT + Q", hl.dsp.window.close())
 hl.bind("ALT + F10", hl.dsp.window.fullscreen())
 hl.bind("F11", hl.dsp.window.fullscreen())
-hl.bind("ALT + F9", hl.dsp.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize"))
-hl.bind(mainMod .. " + SHIFT + down", hl.dsp.exec_cmd("~/.config/project_k/overlay-os/scripts/pk-hw.py minimize"))
+hl.bind("ALT + F9", function() pk_minimize_window(hl.get_active_window()) end)
+hl.bind(mainMod .. " + SHIFT + down", function() pk_minimize_window(hl.get_active_window()) end)
 hl.bind(mainMod .. " + SHIFT + M", hl.dsp.workspace.toggle_special({ name = "minimized" }))
 hl.bind(mainMod .. " + F", hl.dsp.window.fullscreen())
 hl.bind(mainMod .. " + SHIFT + F", hl.dsp.window.float({ action = "toggle" }))
@@ -451,9 +467,10 @@ hl.bind(mainMod .. " + SHIFT + left",  hl.dsp.exec_cmd("hyprctl dispatch movewin
 hl.bind(mainMod .. " + SHIFT + right", hl.dsp.exec_cmd("hyprctl dispatch movewindow mon:r"))
 hl.bind(mainMod .. " + SHIFT + up",    hl.dsp.exec_cmd("hyprctl dispatch movewindow mon:u"))
 
--- Souris : déplacer et redimensionner toutes les fenêtres (Super OU Alt + clic)
+-- Souris : déplacer, redimensionner et réduire toutes les fenêtres (Super OU Alt + clic)
 hl.bind(mainMod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
 hl.bind(mainMod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+hl.bind(mainMod .. " + mouse:274", function() pk_minimize_window(hl.get_active_window()) end, { mouse = true })
 hl.bind("ALT + mouse:272", hl.dsp.window.drag(),   { mouse = true })
 hl.bind("ALT + mouse:273", hl.dsp.window.resize(), { mouse = true })
 

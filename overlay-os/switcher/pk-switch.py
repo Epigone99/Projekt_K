@@ -222,6 +222,19 @@ def _to_hypr_lua_dispatch(cmd: str) -> Optional[str]:
         except ValueError:
             ws_expr = json.dumps(arg)
         return f"dispatch hl.dsp.focus({{ workspace = {ws_expr} }})"
+    if raw.startswith("dispatch movetoworkspacesilent "):
+        arg = raw[len("dispatch movetoworkspacesilent "):].strip()
+        win_part = ""
+        if "," in arg:
+            ws_raw, win_sel = [p.strip() for p in arg.split(",", 1)]
+            win_part = f", window = {json.dumps(win_sel)}"
+        else:
+            ws_raw = arg
+        try:
+            ws_expr = str(int(ws_raw))
+        except ValueError:
+            ws_expr = json.dumps(ws_raw)
+        return f"dispatch hl.dsp.window.move({{ workspace = {ws_expr}, silent = true{win_part} }})"
     if raw.startswith("dispatch movetoworkspace "):
         arg = raw[len("dispatch movetoworkspace "):].strip()
         try:

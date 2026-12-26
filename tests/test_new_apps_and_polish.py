@@ -4594,6 +4594,58 @@ Install Reason  : Installed as a dependency for another package
         self.assertEqual(res_fetch.returncode, 0)
         self.assertEqual(res_fetch.stdout, "")
 
+    def test_universal_minimize_safe_lua_hw_switch_bar_and_3d_apps(self) -> None:
+        import importlib.util
+
+        # 1. pk-hw.py: record_minimized_event (isolé) et minimize_active_window dry_run
+        hw_spec = importlib.util.spec_from_file_location("pk_hw_min_t", str(REPO_ROOT / "overlay-os" / "scripts" / "pk-hw.py"))
+        assert hw_spec and hw_spec.loader
+        hw_mod = importlib.util.module_from_spec(hw_spec)
+        hw_spec.loader.exec_module(hw_mod)
+
+        min_map = self.troot / "minimized_ws.json"
+        with mock.patch.dict(os.environ, {"PROJECT_K_MINIMIZED_MAP": str(min_map)}):
+            with mock.patch.object(hw_mod, "_notify_fx_minimize") as fx_mock:
+                rec = hw_mod.record_minimized_event("0xabc123", ws_id=3, geom="10,20,640,480", dry_run=False)
+                self.assertEqual(rec["address"], "0xabc123")
+                self.assertEqual(rec["ws"], 3)
+                self.assertEqual(rec["geometry"], [10, 20, 640, 480])
+                fx_mock.assert_called_once_with(10, 20, 640, 480)
+            self.assertEqual(json.loads(min_map.read_text(encoding="utf-8")), {"0xabc123": 3})
+            self.assertEqual(hw_mod._read_minimized_origin("0xabc123"), 3)
+            self.assertTrue(hw_mod.minimize_active_window(dry_run=True)["dry_run"])
+
+        # 2. pk-switch.py: traduction Lua de movetoworkspacesilent
+        sw_spec = importlib.util.spec_from_file_location("pk_sw_min_t", str(REPO_ROOT / "overlay-os" / "switcher" / "pk-switch.py"))
+        assert sw_spec and sw_spec.loader
+        sw_mod = importlib.util.module_from_spec(sw_spec)
+        sw_spec.loader.exec_module(sw_mod)
+
+        self.assertEqual(
+            sw_mod._to_hypr_lua_dispatch("dispatch movetoworkspacesilent 2,address:0x1234"),
+            'dispatch hl.dsp.window.move({ workspace = 2, silent = true, window = "address:0x1234" })',
+        )
+
+        # 3. hyprland.lua: réduction Lua pure sans plugin binaire
+        lua_txt = (REPO_ROOT / "overlay-os" / "hyprland.lua").read_text(encoding="utf-8")
+        for needle in ("pk_minimize_window", "mouse:274", "ALT + F9", "SHIFT + down"):
+            self.assertIn(needle, lua_txt)
+        self.assertNotIn("hl.plugin.load", lua_txt)
+        self.assertNotIn("pk-hypr-minimize", lua_txt)
+        self.assertFalse((REPO_ROOT / "native" / "pk-hypr-minimize.cpp").exists())
+        self.assertFalse((REPO_ROOT / "native" / "bin" / "pk-hypr-minimize.so").exists())
+
+        # 4. native/shelld_bar.c: MAX_TASKS 8 + clic droit réduire/restaurer
+        bar_c = (REPO_ROOT / "native" / "shelld_bar.c").read_text(encoding="utf-8")
+        self.assertIn("#define MAX_TASKS 8", bar_c)
+        self.assertIn("on_task_btn_press", bar_c)
+
+        # 5. Bouton − présent dans les 2 apps 3D
+        sp_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-spatial3d.py").read_text(encoding="utf-8")
+        nm_txt = (REPO_ROOT / "overlay-os" / "spatial" / "pk-netmap3d.py").read_text(encoding="utf-8")
+        self.assertIn('btn_min = Gtk.Button(label="−")', sp_txt)
+        self.assertIn('btn_min = Gtk.Button(label="−")', nm_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
