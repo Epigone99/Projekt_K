@@ -19,6 +19,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -421,6 +422,154 @@ class TestFileExplorerV2Window(unittest.TestCase):
             self.win._action_volume_eject(usb_test)
             self.assertEqual(self.win.current_dir, Path.home().resolve())
             m_ej.assert_called_once()
+
+    def test_window_layout_no_clipping_column_alignment_and_splits(self) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            self._run_window_layout_assertions()
+
+    def _run_window_layout_assertions(self) -> None:
+        win = self.win
+        # Forcer l'ancien état critique : hpaned=175 et vpaned=728 + volumes USB/interne actifs
+        win._suppress_paned_save = True
+        try:
+            win.hpaned.set_position(175)
+            win.vpaned.set_position(728)
+        finally:
+            win._suppress_paned_save = False
+        win._rebuild_drives_sidebar()
+        win.refresh_all(refresh_volumes=False)
+
+        off = Gtk.OffscreenWindow()
+        self.addCleanup(off.destroy)
+        ov = win.overlay
+        win.remove(ov)
+        tb = win.topbar
+        win.set_titlebar(None)
+        shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        shell.get_style_context().add_class("pk-root")
+        shell.pack_start(tb, False, False, 0)
+        shell.pack_start(ov, True, True, 0)
+        off.add(shell)
+
+        def _pump(max_iter: int = 100) -> None:
+            n = 0
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                while Gtk.events_pending() and n < max_iter:
+                    Gtk.main_iteration_do(False)
+                    n += 1
+
+        def _assert_no_negative_alloc(w: Gtk.Widget, path: str = "") -> None:
+            if not w.get_visible():
+                return
+            a = w.get_allocation()
+            cur = f"{path}/{type(w).__name__}"
+            if a.width > 1 and a.height > 1:
+                self.assertGreaterEqual(a.x, 0, f"Clipping horizontal négatif sur {cur}: {a.x},{a.y} {a.width}x{a.height}")
+                self.assertGreaterEqual(a.y, 0, f"Clipping vertical négatif sur {cur}: {a.x},{a.y} {a.width}x{a.height}")
+            if isinstance(w, Gtk.Container):
+                for ch in w.get_children():
+                    _assert_no_negative_alloc(ch, cur)
+
+        off.set_size_request(948, 1020)
+        off.show_all()
+        if not win.show_preview_pane:
+            win.preview_wrap.hide()
+        if not win.show_terminal_panel:
+            win.term_wrap.hide()
+        win.selection_bar.hide()
+        win.trash_banner.hide()
+        win.ai_bar.hide()
+        win.fs_topbar_event.hide()
+        win.settings_overlay.hide()
+
+        preview_widths = {}
+        for W, H in ((948, 1020), (1120, 700), (1920, 1080)):
+            off.set_size_request(W, H)
+            off.resize(W, H)
+            off.check_resize()
+            _pump()
+            win._on_window_size_allocate(win, off.get_allocation())
+            off.check_resize()
+            _pump()
+            _assert_no_negative_alloc(off)
+
+            # Alignement exact des colonnes TYPE / TAILLE / MODIFIÉ avec la première ligne de fichier
+            def _win_x(w_obj: Gtk.Widget) -> int:
+                coords = w_obj.translate_coordinates(off, 0, 0)
+                return int(coords[0]) if coords is not None else int(w_obj.get_allocation().x)
+
+            hdr_children = win.col_header_box.get_children()
+            hdr_map = {
+                ch.get_label().split()[0]: _win_x(ch)
+                for ch in hdr_children
+                if isinstance(ch, Gtk.Button)
+            }
+            file_row = win._row_widgets[str(self.fa)]
+            row_children = file_row.get_children()
+            # lead_box, lbl_name, [badge?], lbl_type, lbl_sz, lbl_mt
+            row_type_x, row_sz_x, row_mt_x = [_win_x(c) for c in row_children[-3:]]
+            self.assertLessEqual(abs(hdr_map["TYPE"] - row_type_x), 4, f"{W}x{H}: TYPE {hdr_map['TYPE']} vs {row_type_x}")
+            self.assertLessEqual(abs(hdr_map["TAILLE"] - row_sz_x), 4, f"{W}x{H}: TAILLE {hdr_map['TAILLE']} vs {row_sz_x}")
+            self.assertLessEqual(abs(hdr_map["MODIFIÉ"] - row_mt_x), 4, f"{W}x{H}: MODIFIÉ {hdr_map['MODIFIÉ']} vs {row_mt_x}")
+
+            pw = win.preview_wrap.get_allocation().width
+            self.assertGreaterEqual(pw, 185, f"preview_wrap trop étroit en {W}x{H}: {pw}")
+            self.assertLessEqual(pw, 340, f"preview_wrap trop large en {W}x{H}: {pw}")
+            preview_widths[W] = pw
+
+            # Poignée de redimensionnement strictement à droite du texte d'espace disque libre
+            self.assertGreater(
+                win.resize_event.get_allocation().x,
+                win.lbl_disk_free.get_allocation().x,
+                f"Poignée ◢ mal placée en {W}x{H}",
+            )
+
+        self.assertGreaterEqual(preview_widths[1120], 240)
+        self.assertGreaterEqual(preview_widths[1920], 240)
+        self.assertGreaterEqual(preview_widths[1920], preview_widths[948])
+
+        # Barre d'actions de sélection responsive en 948x1020
+        off.set_size_request(948, 1020)
+        off.resize(948, 1020)
+        off.check_resize()
+        win._select_single_path(self.fa)
+        off.check_resize()
+        _pump()
+        win._on_window_size_allocate(win, off.get_allocation())
+        off.check_resize()
+        _pump()
+        self.assertTrue(win.selection_bar.get_visible())
+        self.assertGreaterEqual(win.lbl_sel_summary.get_allocated_width(), 60)
+        content_min_w = win.hpaned.get_child2().get_preferred_width()[0]
+        self.assertLessEqual(content_min_w, 600, f"content_box min_width trop grand: {content_min_w}")
+        _assert_no_negative_alloc(off)
+
+        # Mode grille : col_header_box reste masqué même après show_all()
+        win.set_view_mode("grid", persist=False)
+        off.show_all()
+        _pump(20)
+        self.assertFalse(win.col_header_box.get_visible())
+
+        # Terminal F4 visible >= 120px malgré vpaned_position = 728 en 1120x700
+        win.set_view_mode("list", persist=False)
+        win.clear_selection()
+        win._suppress_paned_save = True
+        try:
+            win.vpaned.set_position(728)
+        finally:
+            win._suppress_paned_save = False
+        off.set_size_request(1120, 700)
+        off.resize(1120, 700)
+        off.check_resize()
+        win.toggle_terminal(force=True, persist=False)
+        off.check_resize()
+        _pump()
+        win._on_window_size_allocate(win, off.get_allocation())
+        off.check_resize()
+        _pump()
+        self.assertGreaterEqual(win.term_wrap.get_allocation().height, 120)
 
 
 if __name__ == "__main__":

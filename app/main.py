@@ -140,6 +140,66 @@ def _make_icon_label_box(
     return box
 
 
+def _make_sidebar_header_label(text: str) -> Gtk.Label:
+    lbl = Gtk.Label(label=text, xalign=0)
+    lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    lbl.set_max_width_chars(1)
+    lbl.set_hexpand(True)
+    lbl.get_style_context().add_class("pk-sidebar-header")
+    return lbl
+
+
+def _sanitize_saved_window_geometry(theme_engine: ThemeEngine, key: str) -> None:
+    gp = theme_engine.config_path.parent / "window_geometry.json"
+    if not gp.exists():
+        return
+    try:
+        data = json.loads(gp.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+        rec = data.get(key)
+        if not isinstance(rec, dict):
+            return
+        w = int(rec.get("w", 1120))
+        h = int(rec.get("h", 700))
+        x = int(rec.get("x", -1))
+        y = int(rec.get("y", -1))
+        mon_w, mon_h = 1920, 1080
+        disp = Gdk.Display.get_default()
+        if disp is not None:
+            mon = disp.get_primary_monitor()
+            if mon is None and disp.get_n_monitors() > 0:
+                mon = disp.get_monitor(0)
+            if mon is not None:
+                geo = mon.get_geometry()
+                if geo.width >= 640 and geo.height >= 480:
+                    mon_w, mon_h = int(geo.width), int(geo.height)
+        changed = False
+        new_w = max(480, min(mon_w, w))
+        new_h = max(360, min(mon_h, h))
+        if new_w != w or new_h != h:
+            rec["w"] = new_w
+            rec["h"] = new_h
+            changed = True
+        if x != -1 or y != -1:
+            if (
+                x < 0
+                or y < 0
+                or x > mon_w - 260
+                or y > mon_h - 160
+                or x + min(new_w, 300) > mon_w
+                or y + min(new_h, 200) > mon_h
+            ):
+                rec["x"] = -1
+                rec["y"] = -1
+                changed = True
+        if changed:
+            data[key] = rec
+            gp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 class _SettingsGearIcon(Gtk.DrawingArea):
     """Icône engrenage Cairo nette (0 tofu, hérite de la couleur GTK du bouton parent)."""
 
@@ -263,7 +323,9 @@ class ProjectKWindow(Gtk.Window):
         self.set_resizable(True)
 
         self.theme_engine = theme_engine or ThemeEngine()
+        _sanitize_saved_window_geometry(self.theme_engine, "main_workspace")
         apply_saved_geometry(self, self.theme_engine, "main_workspace", 1120, 700)
+        self._geometry_saved: bool = False
         self.storage_engine = storage_engine or StorageEngine()
         self.ai_agent = ai_agent or ProjectKAIAgent(self.theme_engine, self.storage_engine)
 
@@ -281,6 +343,17 @@ class ProjectKWindow(Gtk.Window):
         self.view_mode: str = raw_vm if raw_vm in ("list", "grid", "compact") else "list"
         self.show_preview_pane: bool = bool(self.theme_engine.settings.get("show_preview_pane", True))
         self.show_terminal_panel: bool = bool(self.theme_engine.settings.get("show_terminal_panel", False))
+        self._preview_pane_width: int = _parse_int(
+            self.theme_engine.settings.get("preview_pane_width"), 272, min_val=185, max_val=520
+        )
+        self._preview_paned_initialized: bool = False
+        self._col_size_groups: Dict[str, Gtk.SizeGroup] = {
+            "lead": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
+            "type": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
+            "size": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
+            "mtime": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
+        }
+        self._col_row_sg_widgets: List[Tuple[Gtk.SizeGroup, Gtk.Widget]] = []
 
         self.selected_paths: List[Path] = []
         self._selection_anchor: Optional[Path] = None
@@ -355,6 +428,7 @@ class ProjectKWindow(Gtk.Window):
         self.connect("draw", self._on_window_draw)
         self.connect("window-state-event", self._on_window_state_event)
         self.connect("size-allocate", self._on_window_size_allocate)
+        self.connect("delete-event", self._on_window_delete_event)
         self.connect("destroy", self._on_window_destroy)
 
         # Chargement initial des volumes (synchrone en dry_run ou asynchrone hors blocage UI)
@@ -424,8 +498,16 @@ class ProjectKWindow(Gtk.Window):
     def _record_own_settings_mtime(self) -> None:
         self._last_settings_mtime_ns = self._read_settings_mtime_ns()
 
+    def _on_window_delete_event(self, *_args: Any) -> bool:
+        if self.get_mapped():
+            save_window_geometry(self.theme_engine, "main_workspace", self, self._is_fullscreen)
+            self._geometry_saved = True
+        return False
+
     def _on_window_destroy(self, *_args: Any) -> None:
-        save_window_geometry(self.theme_engine, "main_workspace", self, self._is_fullscreen)
+        if not getattr(self, "_geometry_saved", False) and self.get_mapped():
+            save_window_geometry(self.theme_engine, "main_workspace", self, self._is_fullscreen)
+            self._geometry_saved = True
         if self._poll_timer_id:
             try:
                 GLib.source_remove(self._poll_timer_id)
@@ -549,7 +631,7 @@ class ProjectKWindow(Gtk.Window):
         self.btn_toggle_preview.set_valign(Gtk.Align.CENTER)
         self.btn_toggle_preview.set_can_focus(False)
         self.btn_toggle_preview.get_style_context().add_class(
-            "pk-tag-active" if self.show_preview_pane else "pk-win-btn"
+            "pk-win-btn-active" if self.show_preview_pane else "pk-win-btn"
         )
         self.btn_toggle_preview.connect("clicked", lambda *_: self.toggle_preview_pane())
         self.win_controls_box.pack_start(self.btn_toggle_preview, False, False, 0)
@@ -559,7 +641,7 @@ class ProjectKWindow(Gtk.Window):
         self.btn_toggle_term.set_valign(Gtk.Align.CENTER)
         self.btn_toggle_term.set_can_focus(False)
         self.btn_toggle_term.get_style_context().add_class(
-            "pk-tag-active" if self.show_terminal_panel else "pk-win-btn"
+            "pk-win-btn-active" if self.show_terminal_panel else "pk-win-btn"
         )
         self.btn_toggle_term.connect("clicked", lambda *_: self.toggle_terminal())
         self.win_controls_box.pack_start(self.btn_toggle_term, False, False, 0)
@@ -633,8 +715,7 @@ class ProjectKWindow(Gtk.Window):
         sidebar_scroll.add(sidebar_event)
         self.hpaned.pack1(sidebar_scroll, resize=False, shrink=True)
 
-        lbl_places_hdr = Gtk.Label(label="EMPLACEMENTS", xalign=0)
-        lbl_places_hdr.get_style_context().add_class("pk-sidebar-header")
+        lbl_places_hdr = _make_sidebar_header_label("EMPLACEMENTS")
         sidebar.pack_start(lbl_places_hdr, False, False, 0)
 
         self.places_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -644,8 +725,7 @@ class ProjectKWindow(Gtk.Window):
         sep_pins.get_style_context().add_class("pk-sidebar-sep")
         sidebar.pack_start(sep_pins, False, False, 0)
 
-        lbl_pins_hdr = Gtk.Label(label="ÉPINGLÉS", xalign=0)
-        lbl_pins_hdr.get_style_context().add_class("pk-sidebar-header")
+        lbl_pins_hdr = _make_sidebar_header_label("ÉPINGLÉS")
         sidebar.pack_start(lbl_pins_hdr, False, False, 0)
 
         self.comp_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -655,11 +735,11 @@ class ProjectKWindow(Gtk.Window):
         sep_drives.get_style_context().add_class("pk-sidebar-sep")
         sidebar.pack_start(sep_drives, False, False, 0)
 
-        drives_hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        lbl_drives_hdr = Gtk.Label(label="DISQUES & CLÉS USB", xalign=0)
-        lbl_drives_hdr.get_style_context().add_class("pk-sidebar-header")
+        drives_hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        lbl_drives_hdr = _make_sidebar_header_label("DISQUES & USB")
         drives_hdr_row.pack_start(lbl_drives_hdr, True, True, 0)
         btn_drives_ref = Gtk.Button(label="↻")
+        btn_drives_ref.set_size_request(22, 22)
         btn_drives_ref.set_relief(Gtk.ReliefStyle.NONE)
         btn_drives_ref.set_tooltip_text("Actualiser les disques et clés USB")
         btn_drives_ref.get_style_context().add_class("pk-ghost")
@@ -686,7 +766,7 @@ class ProjectKWindow(Gtk.Window):
         sidebar.pack_end(self.btn_trash, False, False, 2)
 
         # ─── ZONE CENTRALE : Toolbar + Barres contextuelles + Fichiers + Aperçu ───
-        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content_box.get_style_context().add_class("pk-content")
         content_box.set_size_request(260, 60)
         self.hpaned.pack2(content_box, resize=True, shrink=True)
@@ -744,7 +824,8 @@ class ProjectKWindow(Gtk.Window):
         btn_new_file_tb.connect("clicked", lambda *_: self._prompt_new_item(is_dir=False))
         nav_bar.pack_start(btn_new_file_tb, False, False, 0)
 
-        view_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        view_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
+        view_box.get_style_context().add_class("pk-segmented")
         self.btn_view_list = Gtk.Button(label="☰")
         self.btn_view_list.set_tooltip_text("Vue liste détaillée (Ctrl+1)")
         self.btn_view_list.set_can_focus(False)
@@ -775,6 +856,7 @@ class ProjectKWindow(Gtk.Window):
 
         # Ligne 2 : Omnibar compacte (recherche temps réel, /chemin, +fichier, ?commande IA)
         prompt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prompt_row.get_style_context().add_class("pk-omnibar-row")
         lbl_prompt = Gtk.Label(label="❯")
         lbl_prompt.get_style_context().add_class("pk-accent")
         prompt_row.pack_start(lbl_prompt, False, False, 0)
@@ -811,7 +893,7 @@ class ProjectKWindow(Gtk.Window):
         content_box.pack_start(self.ai_bar, False, False, 0)
 
         # Ligne 4 : Barre d'actions contextuelle (multi-sélection / presse-papiers / Undo)
-        self.selection_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        self.selection_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.selection_bar.get_style_context().add_class("pk-action-bar")
         self.selection_bar.set_no_show_all(True)
         self.selection_bar.hide()
@@ -819,7 +901,19 @@ class ProjectKWindow(Gtk.Window):
         self.lbl_sel_summary = Gtk.Label(label="", xalign=0)
         self.lbl_sel_summary.get_style_context().add_class("pk-accent")
         self.lbl_sel_summary.set_ellipsize(Pango.EllipsizeMode.END)
-        self.selection_bar.pack_start(self.lbl_sel_summary, True, True, 2)
+        self.lbl_sel_summary.set_size_request(95, -1)
+        self.lbl_sel_summary.set_valign(Gtk.Align.CENTER)
+        self.selection_bar.pack_start(self.lbl_sel_summary, False, False, 2)
+
+        self._sel_actions_flow = Gtk.FlowBox()
+        self._sel_actions_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._sel_actions_flow.set_homogeneous(False)
+        self._sel_actions_flow.set_row_spacing(3)
+        self._sel_actions_flow.set_column_spacing(4)
+        self._sel_actions_flow.set_min_children_per_line(1)
+        self._sel_actions_flow.set_max_children_per_line(12)
+        self._sel_actions_flow.set_valign(Gtk.Align.CENTER)
+        self.selection_bar.pack_start(self._sel_actions_flow, True, True, 0)
 
         def _mk_act(lbl: str, tip: str, cls: str, cb: Any) -> Gtk.Button:
             b = Gtk.Button(label=lbl)
@@ -827,7 +921,10 @@ class ProjectKWindow(Gtk.Window):
             b.set_tooltip_text(tip)
             b.set_can_focus(False)
             b.connect("clicked", cb)
-            self.selection_bar.pack_start(b, False, False, 0)
+            self._sel_actions_flow.add(b)
+            par = b.get_parent()
+            if par is not None:
+                par.set_can_focus(False)
             return b
 
         self.btn_act_open = _mk_act("Ouvrir", "Ouvrir l'élément sélectionné (Entrée)", "pk-tag", lambda *_: self._open_selected_single())
@@ -861,6 +958,7 @@ class ProjectKWindow(Gtk.Window):
         # Ligne 6 : Split horizontal Liste/Grille <-> Volet Aperçu droit
         self.preview_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.preview_paned.set_wide_handle(False)
+        self.preview_paned.connect("notify::position", self._on_preview_paned_changed)
         content_box.pack_start(self.preview_paned, True, True, 0)
 
         files_pane_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -868,6 +966,7 @@ class ProjectKWindow(Gtk.Window):
         # En-têtes de colonnes triables (visibles en vue `list` uniquement)
         self.col_header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.col_header_box.get_style_context().add_class("pk-col-header")
+        self.col_header_box.set_no_show_all(True)
         self._col_hdr_buttons: Dict[str, Gtk.Button] = {}
         self._build_column_headers()
         files_pane_box.pack_start(self.col_header_box, False, False, 0)
@@ -883,6 +982,7 @@ class ProjectKWindow(Gtk.Window):
         self._attach_drop_target(files_event_bg, lambda paths: self._handle_dropped_paths(paths, self.current_dir, is_move=True))
 
         self.files_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.files_box.get_style_context().add_class("pk-files-list")
         files_event_bg.add(self.files_box)
         scroll_files.add(files_event_bg)
         files_pane_box.pack_start(scroll_files, True, True, 0)
@@ -892,7 +992,7 @@ class ProjectKWindow(Gtk.Window):
         # Volet Aperçu & Propriétés rapides (à droite)
         self.preview_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.preview_wrap.get_style_context().add_class("pk-preview-pane")
-        self.preview_wrap.set_size_request(210, -1)
+        self.preview_wrap.set_size_request(185, -1)
         self.preview_wrap.set_no_show_all(True)
         self._build_preview_pane()
         self.preview_paned.pack2(self.preview_wrap, resize=False, shrink=True)
@@ -942,10 +1042,6 @@ class ProjectKWindow(Gtk.Window):
         self.lbl_clipboard_hint.get_style_context().add_class("pk-muted")
         bottom_grip_row.pack_start(self.lbl_clipboard_hint, True, True, 4)
 
-        self.lbl_disk_free = Gtk.Label(label="", xalign=1)
-        self.lbl_disk_free.get_style_context().add_class("pk-muted")
-        bottom_grip_row.pack_end(self.lbl_disk_free, False, False, 4)
-
         resize_event = Gtk.EventBox()
         resize_event.set_visible_window(False)
         resize_event.connect("button-press-event", self._on_resize_grip_press)
@@ -953,7 +1049,12 @@ class ProjectKWindow(Gtk.Window):
         lbl_grip.set_tooltip_text("Redimensionner la fenêtre")
         lbl_grip.get_style_context().add_class("pk-muted")
         resize_event.add(lbl_grip)
+        self.resize_event = resize_event
         bottom_grip_row.pack_end(resize_event, False, False, 2)
+
+        self.lbl_disk_free = Gtk.Label(label="", xalign=1)
+        self.lbl_disk_free.get_style_context().add_class("pk-muted")
+        bottom_grip_row.pack_end(self.lbl_disk_free, False, False, 6)
         root_box.pack_end(bottom_grip_row, False, False, 0)
 
         self._sync_view_mode_buttons()
@@ -961,13 +1062,24 @@ class ProjectKWindow(Gtk.Window):
 
     def _build_column_headers(self) -> None:
         for ch in self.col_header_box.get_children():
+            for sg in self._col_size_groups.values():
+                if ch in sg.get_widgets():
+                    sg.remove_widget(ch)
             self.col_header_box.remove(ch)
 
-        spacer_chk = Gtk.Label(label="")
-        spacer_chk.set_size_request(22, -1)
-        self.col_header_box.pack_start(spacer_chk, False, False, 0)
+        lead_spacer = Gtk.Box()
+        lead_spacer.set_size_request(44, -1)
+        self._col_size_groups["lead"].add_widget(lead_spacer)
+        self.col_header_box.pack_start(lead_spacer, False, False, 0)
 
-        def _hdr(col_id: str, title: str, xalign: float = 0.0, width_chars: int = -1, expand: bool = False) -> None:
+        def _hdr(
+            col_id: str,
+            title: str,
+            xalign: float = 0.0,
+            min_w: int = -1,
+            expand: bool = False,
+            sg_key: Optional[str] = None,
+        ) -> None:
             arrow = (" ↓" if self.sort_desc else " ↑") if self.sort_by == col_id else ""
             b = Gtk.Button(label=f"{title}{arrow}")
             b.set_relief(Gtk.ReliefStyle.NONE)
@@ -976,19 +1088,18 @@ class ProjectKWindow(Gtk.Window):
             for c in b.get_children():
                 if isinstance(c, Gtk.Label):
                     c.set_xalign(xalign)
-            if width_chars > 0:
-                b.set_size_request(width_chars * 7, -1)
+            if min_w > 0:
+                b.set_size_request(min_w, -1)
             b.connect("clicked", lambda *_, cid=col_id: self.set_sort(cid))
             self._col_hdr_buttons[col_id] = b
+            if sg_key is not None:
+                self._col_size_groups[sg_key].add_widget(b)
             self.col_header_box.pack_start(b, expand, expand, 0)
 
         _hdr("name", "NOM", xalign=0.0, expand=True)
-        _hdr("type", "TYPE", xalign=0.0, width_chars=14)
-        _hdr("size", "TAILLE", xalign=1.0, width_chars=10)
-        _hdr("mtime", "MODIFIÉ", xalign=1.0, width_chars=13)
-        spacer_end = Gtk.Label(label="")
-        spacer_end.set_size_request(46, -1)
-        self.col_header_box.pack_end(spacer_end, False, False, 0)
+        _hdr("type", "TYPE", xalign=0.0, min_w=104, sg_key="type")
+        _hdr("size", "TAILLE", xalign=1.0, min_w=68, sg_key="size")
+        _hdr("mtime", "MODIFIÉ", xalign=1.0, min_w=96, sg_key="mtime")
 
     def _build_preview_pane(self) -> None:
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1935,12 +2046,16 @@ class ProjectKWindow(Gtk.Window):
         )
         for vm, btn in mapping:
             ctx = btn.get_style_context()
+            ctx.remove_class("pk-seg-btn-active")
+            ctx.remove_class("pk-seg-btn")
             ctx.remove_class("pk-tag-active")
             ctx.remove_class("pk-ghost")
-            ctx.add_class("pk-tag-active" if self.view_mode == vm else "pk-ghost")
+            ctx.add_class("pk-seg-btn-active" if self.view_mode == vm else "pk-seg-btn")
         if hasattr(self, "col_header_box"):
             if self.view_mode == "list":
-                self.col_header_box.show_all()
+                self.col_header_box.show()
+                for ch in self.col_header_box.get_children():
+                    ch.show_all()
             else:
                 self.col_header_box.hide()
 
@@ -1963,14 +2078,16 @@ class ProjectKWindow(Gtk.Window):
         target = (not self.show_preview_pane) if force is None else bool(force)
         self.show_preview_pane = target
         ctx = self.btn_toggle_preview.get_style_context()
+        ctx.remove_class("pk-win-btn-active")
         ctx.remove_class("pk-tag-active")
         ctx.remove_class("pk-win-btn")
-        ctx.add_class("pk-tag-active" if target else "pk-win-btn")
+        ctx.add_class("pk-win-btn-active" if target else "pk-win-btn")
         if target:
             self.preview_wrap.show()
             for ch in self.preview_wrap.get_children():
                 ch.show_all()
             self._update_preview_pane()
+            GLib.idle_add(self._sync_preview_paned_position)
         else:
             self.preview_wrap.hide()
         if persist:
@@ -1981,16 +2098,35 @@ class ProjectKWindow(Gtk.Window):
             )
             self._record_own_settings_mtime()
 
+    def _sync_terminal_vpaned_height(self) -> bool:
+        if not self.show_terminal_panel or not self.term_wrap.get_visible():
+            return False
+        h = int(self.vpaned.get_allocated_height())
+        if h >= 260:
+            cur_v = int(self.vpaned.get_position())
+            min_term_h = 135
+            if cur_v > h - min_term_h or cur_v < 160:
+                target_v = max(180, min(h - min_term_h, int(h * 0.68)))
+                self._suppress_paned_save = True
+                try:
+                    self.vpaned.set_position(target_v)
+                finally:
+                    self._suppress_paned_save = False
+        return False
+
     def toggle_terminal(self, force: Optional[bool] = None, persist: bool = True) -> None:
         target = (not self.show_terminal_panel) if force is None else bool(force)
         self.show_terminal_panel = target
         ctx = self.btn_toggle_term.get_style_context()
+        ctx.remove_class("pk-win-btn-active")
         ctx.remove_class("pk-tag-active")
         ctx.remove_class("pk-win-btn")
-        ctx.add_class("pk-tag-active" if target else "pk-win-btn")
+        ctx.add_class("pk-win-btn-active" if target else "pk-win-btn")
         if target:
             self.term_wrap.show()
             self.vte_term.show()
+            self._sync_terminal_vpaned_height()
+            GLib.idle_add(self._sync_terminal_vpaned_height)
             self.vte_term.grab_focus()
         else:
             self.term_wrap.hide()
@@ -2031,7 +2167,11 @@ class ProjectKWindow(Gtk.Window):
         if hasattr(self, "col_header_box"):
             self._build_column_headers()
             if self.view_mode == "list":
-                self.col_header_box.show_all()
+                self.col_header_box.show()
+                for ch in self.col_header_box.get_children():
+                    ch.show_all()
+            else:
+                self.col_header_box.hide()
 
     def _rebuild_breadcrumbs(self) -> None:
         if not hasattr(self, "breadcrumb_box"):
@@ -2117,6 +2257,8 @@ class ProjectKWindow(Gtk.Window):
             self.drives_list_box.remove(ch)
         if not self._volumes:
             lbl_none = Gtk.Label(label="aucun disque détecté", xalign=0)
+            lbl_none.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl_none.set_max_width_chars(1)
             lbl_none.get_style_context().add_class("pk-drive-meta")
             lbl_none.set_margin_start(8)
             self.drives_list_box.pack_start(lbl_none, False, False, 2)
@@ -2158,6 +2300,8 @@ class ProjectKWindow(Gtk.Window):
                 meta_txt = f"{vol.get('size_human', '')} · {fs_lbl} · {state_lbl}".strip(" ·")
             lbl_meta = Gtk.Label(label=meta_txt, xalign=0)
             lbl_meta.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl_meta.set_max_width_chars(1)
+            lbl_meta.set_hexpand(True)
             lbl_meta.set_margin_start(19)
             lbl_meta.get_style_context().add_class("pk-drive-meta")
             vbox.pack_start(lbl_meta, False, False, 0)
@@ -2165,6 +2309,8 @@ class ProjectKWindow(Gtk.Window):
             if mounted and float(vol.get("used_pct") or 0.0) >= 0:
                 pbar = Gtk.ProgressBar()
                 pbar.set_fraction(min(1.0, max(0.0, float(vol.get("used_pct") or 0.0) / 100.0)))
+                pbar.set_size_request(24, -1)
+                pbar.set_hexpand(True)
                 pbar.get_style_context().add_class("pk-drive-bar")
                 pbar.set_margin_start(19)
                 vbox.pack_start(pbar, False, False, 1)
@@ -2537,20 +2683,26 @@ class ProjectKWindow(Gtk.Window):
         row_event.add(row)
         self._row_widgets[abs_path] = row
 
+        lead_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         chk = self._make_check_button(item, abs_path)
-        row.pack_start(chk, False, False, 0)
+        lead_box.pack_start(chk, False, False, 0)
 
         icon_name = icon_name_for_path(item["name"], is_dir)
         img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
         img.set_pixel_size(15 if is_dir else 14)
         img.get_style_context().add_class("pk-icon-dir" if is_dir else "pk-icon-file")
-        row.pack_start(img, False, False, 2)
+        lead_box.pack_start(img, False, False, 0)
+        sg_lead = self._col_size_groups["lead"]
+        sg_lead.add_widget(lead_box)
+        self._col_row_sg_widgets.append((sg_lead, lead_box))
+        row.pack_start(lead_box, False, False, 0)
 
         lbl_name = Gtk.Label(label=item["name"], xalign=0.0)
         lbl_name.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_name.set_max_width_chars(1)
         lbl_name.set_hexpand(True)
         lbl_name.get_style_context().add_class("pk-accent" if is_dir else "pk-grid-label")
-        row.pack_start(lbl_name, True, True, 2)
+        row.pack_start(lbl_name, True, True, 0)
 
         mode = str(item.get("mode") or "local")
         if mode in ("synced", "cloud"):
@@ -2559,24 +2711,33 @@ class ProjectKWindow(Gtk.Window):
             btn_mode.get_style_context().add_class("pk-mode-badge")
             btn_mode.set_tooltip_text(f"Mode : {mode} (clic pour changer)")
             btn_mode.connect("clicked", self._on_cycle_mode, abs_path)
-            row.pack_start(btn_mode, False, False, 2)
+            row.pack_start(btn_mode, False, False, 0)
 
         lbl_type = Gtk.Label(label=str(item.get("type_label") or ""), xalign=0.0)
-        lbl_type.set_width_chars(14)
+        lbl_type.set_width_chars(10)
         lbl_type.set_ellipsize(Pango.EllipsizeMode.END)
         lbl_type.get_style_context().add_class("pk-size-col")
-        row.pack_start(lbl_type, False, False, 2)
+        sg_type = self._col_size_groups["type"]
+        sg_type.add_widget(lbl_type)
+        self._col_row_sg_widgets.append((sg_type, lbl_type))
+        row.pack_start(lbl_type, False, False, 0)
 
         sz_txt = "—" if is_dir else format_bytes_human(int(item.get("size", 0)))
         lbl_sz = Gtk.Label(label=sz_txt, xalign=1.0)
         lbl_sz.set_width_chars(9)
         lbl_sz.get_style_context().add_class("pk-size-col")
-        row.pack_start(lbl_sz, False, False, 2)
+        sg_size = self._col_size_groups["size"]
+        sg_size.add_widget(lbl_sz)
+        self._col_row_sg_widgets.append((sg_size, lbl_sz))
+        row.pack_start(lbl_sz, False, False, 0)
 
         lbl_mt = Gtk.Label(label=format_mtime_short(float(item.get("mtime", 0.0))), xalign=1.0)
         lbl_mt.set_width_chars(12)
         lbl_mt.get_style_context().add_class("pk-size-col")
-        row.pack_start(lbl_mt, False, False, 2)
+        sg_mt = self._col_size_groups["mtime"]
+        sg_mt.add_widget(lbl_mt)
+        self._col_row_sg_widgets.append((sg_mt, lbl_mt))
+        row.pack_start(lbl_mt, False, False, 0)
 
         tip = f"{item['name']} — {item.get('type_label', '')} ({sz_txt})\nClic : sélectionner · Double-clic : ouvrir · Clic droit : actions"
         row_event.set_tooltip_text(tip)
@@ -2706,6 +2867,11 @@ class ProjectKWindow(Gtk.Window):
         self._items_by_path.clear()
         self._ordered_item_paths.clear()
 
+        for sg, w_old in self._col_row_sg_widgets:
+            if w_old in sg.get_widgets():
+                sg.remove_widget(w_old)
+        self._col_row_sg_widgets.clear()
+
         for child in self.files_box.get_children():
             self.files_box.remove(child)
 
@@ -2822,19 +2988,29 @@ class ProjectKWindow(Gtk.Window):
                 else:
                     lbl = "Dernière action annulable"
                 self.lbl_sel_summary.set_text(lbl)
-                self.btn_act_open.set_visible(n_sel == 1)
-                self.btn_act_copy.set_visible(n_sel >= 1)
-                self.btn_act_cut.set_visible(n_sel >= 1)
-                self.btn_act_paste.set_visible(n_clip >= 1)
+
+                def _set_act_vis(btn: Gtk.Button, vis: bool) -> None:
+                    btn.set_visible(vis)
+                    par = btn.get_parent()
+                    if par is not None:
+                        par.set_visible(vis)
+
+                _set_act_vis(self.btn_act_open, n_sel == 1)
+                _set_act_vis(self.btn_act_copy, n_sel >= 1)
+                _set_act_vis(self.btn_act_cut, n_sel >= 1)
+                _set_act_vis(self.btn_act_paste, n_clip >= 1)
                 if n_clip >= 1:
                     self.btn_act_paste.set_label(f"Coller ({n_clip})")
-                self.btn_act_move.set_visible(n_sel >= 1)
-                self.btn_act_rename.set_visible(n_sel == 1)
-                self.btn_act_zip.set_visible(n_sel >= 1)
-                self.btn_act_props.set_visible(n_sel >= 1)
-                self.btn_act_delete.set_visible(n_sel >= 1)
-                self.btn_act_undo.set_visible(has_undo)
-                self.btn_act_clear.set_visible(n_sel >= 1)
+                _set_act_vis(self.btn_act_move, n_sel >= 1)
+                _set_act_vis(self.btn_act_rename, n_sel == 1)
+                _set_act_vis(self.btn_act_zip, n_sel >= 1)
+                _set_act_vis(self.btn_act_props, n_sel >= 1)
+                _set_act_vis(self.btn_act_delete, n_sel >= 1)
+                _set_act_vis(self.btn_act_undo, has_undo)
+                _set_act_vis(self.btn_act_clear, n_sel >= 1)
+                self.lbl_sel_summary.show()
+                if hasattr(self, "_sel_actions_flow"):
+                    self._sel_actions_flow.show()
                 self.selection_bar.show()
             else:
                 self.selection_bar.hide()
@@ -2963,6 +3139,8 @@ class ProjectKWindow(Gtk.Window):
         lk.get_style_context().add_class("pk-prop-key")
         lv = Gtk.Label(label=val, xalign=0)
         lv.set_ellipsize(Pango.EllipsizeMode.END)
+        lv.set_max_width_chars(1)
+        lv.set_hexpand(True)
         lv.set_selectable(True)
         lv.set_tooltip_text(val)
         lv.get_style_context().add_class("pk-prop-val")
@@ -2980,18 +3158,20 @@ class ProjectKWindow(Gtk.Window):
         card.pack_start(ico, False, False, 4)
         lbl_t = Gtk.Label(label=self.current_dir.name or "/")
         lbl_t.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_t.set_max_width_chars(1)
+        lbl_t.set_hexpand(True)
         lbl_t.get_style_context().add_class("pk-accent")
         card.pack_start(lbl_t, False, False, 0)
         self.preview_content_box.pack_start(card, False, False, 0)
 
         grid = Gtk.Grid()
         grid.set_row_spacing(4)
-        grid.set_column_spacing(8)
+        grid.set_column_spacing(6)
         self._add_prop_row(grid, 0, "Dossiers", str(n_dirs))
         self._add_prop_row(grid, 1, "Fichiers", str(n_files))
         free_s = get_path_disk_free_summary(self.current_dir)
         if free_s:
-            self._add_prop_row(grid, 2, "Espace", free_s)
+            self._add_prop_row(grid, 2, "Libre", free_s.replace(" libres / ", " / "))
         self.preview_content_box.pack_start(grid, False, False, 2)
 
         btn_p = Gtk.Button(label="Propriétés du dossier…")
@@ -3061,15 +3241,21 @@ class ProjectKWindow(Gtk.Window):
         preview_slot.pack_start(lbl_name, False, False, 0)
 
         lbl_prev_sum = Gtk.Label(label="")
+        lbl_prev_sum.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_prev_sum.set_max_width_chars(1)
+        lbl_prev_sum.set_hexpand(True)
         lbl_prev_sum.get_style_context().add_class("pk-drive-meta")
         preview_slot.pack_start(lbl_prev_sum, False, False, 0)
         self.preview_content_box.pack_start(preview_slot, False, False, 0)
 
         grid = Gtk.Grid()
         grid.set_row_spacing(4)
-        grid.set_column_spacing(8)
+        grid.set_column_spacing(6)
         self._add_prop_row(grid, 0, "Type", meta["type_label"])
         lbl_sz_val = Gtk.Label(label=meta["size_human"], xalign=0)
+        lbl_sz_val.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_sz_val.set_max_width_chars(1)
+        lbl_sz_val.set_hexpand(True)
         lbl_sz_val.get_style_context().add_class("pk-prop-val")
         lk_sz = Gtk.Label(label="Taille", xalign=0)
         lk_sz.get_style_context().add_class("pk-prop-key")
@@ -3089,7 +3275,8 @@ class ProjectKWindow(Gtk.Window):
         acts.set_selection_mode(Gtk.SelectionMode.NONE)
         acts.set_row_spacing(4)
         acts.set_column_spacing(4)
-        acts.set_max_children_per_line(3)
+        acts.set_min_children_per_line(1)
+        acts.set_max_children_per_line(2)
 
         b_open = Gtk.Button(label="Ouvrir")
         b_open.get_style_context().add_class("pk-tag-active")
@@ -4481,19 +4668,59 @@ class ProjectKWindow(Gtk.Window):
         self.lbl_status.set_tooltip_text(msg)
 
     # --- Raccourcis Clavier & Déplacement/Redimensionnement ---
+    def _sync_preview_paned_position(self) -> bool:
+        if not hasattr(self, "preview_paned") or not self.show_preview_pane:
+            return False
+        pw = int(self.preview_paned.get_allocated_width())
+        if pw < 420:
+            return False
+        target_w = min(self._preview_pane_width, max(195, int(pw * 0.36)))
+        desired_pos = max(320, min(pw - 185, pw - target_w))
+        if abs(int(self.preview_paned.get_position()) - desired_pos) > 2:
+            self._suppress_paned_save = True
+            try:
+                self.preview_paned.set_position(desired_pos)
+            finally:
+                self._suppress_paned_save = False
+        self._preview_paned_initialized = True
+        return False
+
+    def _on_preview_paned_changed(self, paned: Gtk.Paned, param: Any) -> None:
+        if (
+            getattr(self, "_suppress_paned_save", False)
+            or getattr(self, "_is_fullscreen", False)
+            or not getattr(self, "_preview_paned_initialized", False)
+        ):
+            return
+        if not self.show_preview_pane:
+            return
+        pw = int(paned.get_allocated_width())
+        if pw < 420:
+            return
+        self._preview_pane_width = max(185, min(520, pw - int(paned.get_position())))
+        if getattr(self, "_save_paned_timer", None):
+            GLib.source_remove(self._save_paned_timer)
+        self._save_paned_timer = GLib.timeout_add(300, self._persist_paned_positions)
+
     def _on_window_size_allocate(self, widget: Gtk.Widget, allocation: Gdk.Rectangle) -> None:
         w = int(self.hpaned.get_allocated_width() or allocation.width)
         h = int(self.vpaned.get_allocated_height() or allocation.height)
         if w < 320 or h < 200:
             return
-        max_h = max(120, w - 220)
+        sidebar_child = self.hpaned.get_child1()
+        sidebar_min = max(140, int(sidebar_child.get_preferred_width()[0])) if sidebar_child is not None else 160
+        min_h = max(160, sidebar_min)
+        max_h = max(min_h, w - 300)
         cur_h = int(self.hpaned.get_position())
-        clamped_h = max(120, min(cur_h, max_h))
+        clamped_h = max(min_h, min(cur_h, max_h))
 
-        max_v = max(160, h - 135)
+        clamped_v = int(self.vpaned.get_position())
+        if self.show_terminal_panel and self.term_wrap.get_visible() and h >= 260:
+            min_term_h = 135
+            max_v = max(180, h - min_term_h)
+            clamped_v = max(180, min(clamped_v, max_v))
+
         cur_v = int(self.vpaned.get_position())
-        clamped_v = max(140, min(cur_v, max_v))
-
         if clamped_h != cur_h or clamped_v != cur_v:
             self._suppress_paned_save = True
             try:
@@ -4503,6 +4730,7 @@ class ProjectKWindow(Gtk.Window):
                     self.vpaned.set_position(clamped_v)
             finally:
                 self._suppress_paned_save = False
+        self._sync_preview_paned_position()
 
     def _on_paned_position_changed(self, paned: Gtk.Paned, param: Any) -> None:
         if getattr(self, "_suppress_paned_save", False) or getattr(self, "_is_fullscreen", False):
@@ -4515,10 +4743,12 @@ class ProjectKWindow(Gtk.Window):
         self._save_paned_timer = None
         hpos = int(self.hpaned.get_position())
         vpos = int(self.vpaned.get_position())
+        prev_w = int(self._preview_pane_width)
 
         def _upd(data: Dict[str, Any]) -> None:
             data["hpaned_position"] = hpos
             data["vpaned_position"] = vpos
+            data["preview_pane_width"] = prev_w
 
         self.theme_engine.settings = atomic_update_json(
             self.theme_engine.config_path,

@@ -80,6 +80,8 @@ def default_settings_dict() -> Dict[str, Any]:
         "file_view_mode": "list",
         "show_preview_pane": True,
         "show_terminal_panel": False,
+        "hpaned_position": 210,
+        "preview_pane_width": 272,
         "compartments_root": "~/Project_K_Data",
         "file_openers": {
             "default_text": "builtin",
@@ -758,6 +760,23 @@ class ThemeEngine:
             color: {c['accent']};
             background-color: rgba({ar}, {ag}, {ab}, 0.12);
         }}
+        button.pk-win-btn-active {{
+            background-image: none;
+            background-color: rgba({ar}, {ag}, {ab}, 0.16);
+            color: {c['accent']};
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.28);
+            border-radius: {pill_rad}px;
+            box-shadow: none;
+            text-shadow: none;
+            padding: 0px;
+            min-width: 26px;
+            min-height: 24px;
+            font-size: 13.5px;
+        }}
+        button.pk-win-btn-active:hover {{
+            background-color: rgba({ar}, {ag}, {ab}, 0.24);
+            border-color: rgba({ar}, {ag}, {ab}, 0.42);
+        }}
         button.pk-win-close:hover {{
             color: #f8fafc;
             background-color: rgba(239, 68, 68, 0.85);
@@ -1026,11 +1045,14 @@ class ThemeEngine:
         }}
         .pk-sidebar {{
             background-color: rgba({pr}, {pgr}, {pb}, {max(0.18, opacity * 0.34):.2f});
-            padding: 8px 8px;
+            padding: 6px 6px;
+        }}
+        .pk-sidebar button.pk-ghost, .pk-sidebar button.pk-ghost-active {{
+            padding: 4px 6px;
         }}
         .pk-content {{
             background-color: transparent;
-            padding: 8px 12px;
+            padding: 0px;
         }}
         .pk-term-wrap {{
             background-color: rgba({r}, {gr}, {b}, {max(0.35, opacity * 0.72):.2f});
@@ -1113,10 +1135,10 @@ class ThemeEngine:
         }}
         .pk-sidebar-header {{
             color: rgba({fr}, {fg_c}, {fb}, 0.48);
-            font-size: 9.5px;
+            font-size: 9px;
             font-weight: bold;
-            letter-spacing: 1.15px;
-            padding: 6px 8px 3px 8px;
+            letter-spacing: 0.9px;
+            padding: 6px 6px 3px 6px;
         }}
         .pk-sidebar-sep {{
             background-color: rgba({ar}, {ag}, {ab}, 0.08);
@@ -1153,7 +1175,7 @@ class ThemeEngine:
             background-color: rgba({ar}, {ag}, {ab}, 0.035);
             border: none;
             border-radius: {pill_rad}px;
-            padding: 4px 8px;
+            padding: 4px 6px;
             margin: 1px 0px;
             min-height: 0px;
         }}
@@ -1164,7 +1186,7 @@ class ThemeEngine:
             background-color: transparent;
             border: none;
             border-radius: {pill_rad}px;
-            padding: 3px 8px;
+            padding: 4px 6px;
             margin: 1px 0px;
             min-height: 0px;
         }}
@@ -1377,22 +1399,65 @@ class ThemeEngine:
             font-weight: bold;
         }}
         .pk-toolbar {{
-            padding: 4px 10px 6px 10px;
+            padding: 5px 10px;
             border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        .pk-omnibar-row {{
+            padding: 5px 10px;
+            border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.07);
+        }}
+        .pk-segmented {{
+            background-color: rgba({pr}, {pgr}, {pb}, 0.36);
+            border: 1px solid rgba({ar}, {ag}, {ab}, 0.14);
+            border-radius: {pill_rad}px;
+            padding: 1px;
+        }}
+        button.pk-seg-btn {{
+            background-image: none;
+            background-color: transparent;
+            color: {c['fg_muted']};
+            border: none;
+            border-radius: {max(3, pill_rad - 2)}px;
+            padding: 2px 7px;
+            min-width: 24px;
+            min-height: 22px;
+            box-shadow: none;
+            text-shadow: none;
+        }}
+        button.pk-seg-btn:hover {{
+            color: {c['fg']};
+            background-color: rgba({ar}, {ag}, {ab}, 0.08);
+        }}
+        button.pk-seg-btn-active {{
+            background-image: none;
+            background-color: rgba({ar}, {ag}, {ab}, 0.20);
+            color: {c['accent']};
+            border: none;
+            border-radius: {max(3, pill_rad - 2)}px;
+            padding: 2px 7px;
+            min-width: 24px;
+            min-height: 22px;
+            font-weight: bold;
+            box-shadow: none;
+            text-shadow: none;
         }}
         .pk-action-bar {{
             background-color: rgba({pr}, {pgr}, {pb}, {min(0.92, elev_a + 0.06):.2f});
             border: 1px solid rgba({ar}, {ag}, {ab}, 0.16);
             border-radius: {card_rad}px;
-            padding: 5px 10px;
-            margin: 2px 0px;
+            padding: 4px 8px;
+            margin: 5px 10px 2px 10px;
+        }}
+        .pk-action-bar flowboxchild {{
+            padding: 0px;
+            margin: 0px;
         }}
         .pk-trash-banner {{
             background-color: rgba(239, 68, 68, 0.12);
             border: 1px solid rgba(239, 68, 68, 0.34);
             border-radius: {card_rad}px;
-            padding: 6px 12px;
-            margin: 2px 0px;
+            padding: 6px 10px;
+            margin: 5px 10px 2px 10px;
         }}
         .pk-status-bar {{
             background-color: rgba({pr}, {pgr}, {pb}, {max(0.24, opacity * 0.44):.2f});
@@ -1402,8 +1467,11 @@ class ThemeEngine:
         }}
         .pk-col-header {{
             border-bottom: 1px solid rgba({ar}, {ag}, {ab}, 0.10);
-            padding: 2px 8px;
-            margin-bottom: 2px;
+            padding: 4px 16px;
+            margin-bottom: 0px;
+        }}
+        .pk-files-list {{
+            padding: 4px 10px 8px 10px;
         }}
         button.pk-col-hdr-btn {{
             background-image: none;
@@ -1415,7 +1483,7 @@ class ThemeEngine:
             font-size: 9.5px;
             font-weight: bold;
             letter-spacing: 0.9px;
-            padding: 3px 4px;
+            padding: 2px 0px;
             min-height: 20px;
             min-width: 0px;
         }}
@@ -1462,8 +1530,7 @@ class ThemeEngine:
         }}
         .pk-preview-pane {{
             background-color: rgba({pr}, {pgr}, {pb}, {max(0.22, opacity * 0.36):.2f});
-            border-left: 1px solid rgba({ar}, {ag}, {ab}, 0.10);
-            padding: 10px 10px;
+            padding: 10px 12px;
         }}
         .pk-preview-card {{
             background-color: rgba(0, 0, 0, 0.24);
@@ -1479,12 +1546,13 @@ class ThemeEngine:
         }}
         .pk-prop-key {{
             color: rgba({fr}, {fg_c}, {fb}, 0.54);
-            font-size: 10px;
+            font-size: 9.5px;
             font-weight: bold;
         }}
         .pk-prop-val {{
             color: {c['fg']};
-            font-size: 10.5px;
+            font-size: 10px;
+            letter-spacing: 0px;
         }}
         .pk-drive-row {{
             background-color: transparent;
@@ -1499,6 +1567,11 @@ class ThemeEngine:
         .pk-drive-meta {{
             color: rgba({fr}, {fg_c}, {fb}, 0.52);
             font-size: 9px;
+        }}
+        progressbar.pk-drive-bar,
+        progressbar.pk-drive-bar trough,
+        progressbar.pk-drive-bar progress {{
+            min-width: 24px;
         }}
         .pk-drive-bar trough {{
             min-height: 3px;
