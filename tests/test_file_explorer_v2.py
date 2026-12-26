@@ -18,6 +18,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 from pathlib import Path
@@ -570,6 +571,47 @@ class TestFileExplorerV2Window(unittest.TestCase):
         off.check_resize()
         _pump()
         self.assertGreaterEqual(win.term_wrap.get_allocation().height, 120)
+
+    def test_local_file_ops_never_call_rclone_and_large_dir_fast(self) -> None:
+        win = self.win
+        se = win.storage_engine
+        fake_remote = self.troot / "fake_remote"
+        fake_remote.mkdir()
+        cloud_cfg = se.settings.get("cloud_backend") if isinstance(se.settings.get("cloud_backend"), dict) else {}
+        remote_name = str(cloud_cfg.get("rclone_remote") or "gdrive")
+        fake_conf = self.troot / "rclone.conf"
+        fake_conf.write_text(f"[{remote_name}]\ntype = alias\nremote = {fake_remote}\n", encoding="utf-8")
+        prev_override = se._rclone_config_override
+        se._rclone_config_override = fake_conf
+        self.addCleanup(setattr, se, "_rclone_config_override", prev_override)
+
+        t0 = time.perf_counter()
+        with mock.patch.object(StorageEngine, "_run_rclone", side_effect=AssertionError("rclone forbidden for local ops")), \
+             mock.patch.object(StorageEngine, "_rclone_available", return_value=True):
+            connected, _ = se.is_remote_connected()
+            self.assertTrue(connected)
+            res = se.create_file_in_dir(self.ws_dir, "local_fast.txt", "hello", mode="local")
+            f_local = Path(res["abs_path"])
+            d_local = se.create_folder(self.ws_dir, "local_dir")
+            se.write_file_content(f_local, "updated hello")
+            f_renamed = se.rename_item(f_local, "local_fast_2.txt")
+            d_renamed = se.rename_item(d_local, "local_dir_2")
+            se.delete_item(f_renamed)
+            se.delete_item(d_renamed)
+        ops_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(ops_ms, 250.0, f"Opérations locales trop lentes: {ops_ms:.1f} ms")
+
+        big_dir = self.troot / "big_250"
+        big_dir.mkdir()
+        for idx in range(250):
+            (big_dir / f"item_{idx:03d}.txt").write_text("x", encoding="utf-8")
+
+        t1 = time.perf_counter()
+        win.navigate_to(big_dir, sync_terminal=False)
+        nav_ms = (time.perf_counter() - t1) * 1000.0
+        self.assertLess(nav_ms, 350.0, f"Navigation 250 fichiers trop lente: {nav_ms:.1f} ms")
+        self.assertEqual(len(win._ordered_item_paths), 250)
+        self.assertGreater(len(win.files_box.get_children()), 0)
 
 
 if __name__ == "__main__":

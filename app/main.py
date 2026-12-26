@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -347,13 +348,15 @@ class ProjectKWindow(Gtk.Window):
             self.theme_engine.settings.get("preview_pane_width"), 272, min_val=185, max_val=520
         )
         self._preview_paned_initialized: bool = False
-        self._col_size_groups: Dict[str, Gtk.SizeGroup] = {
-            "lead": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
-            "type": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
-            "size": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
-            "mtime": Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL),
-        }
-        self._col_row_sg_widgets: List[Tuple[Gtk.SizeGroup, Gtk.Widget]] = []
+        self._places_sig: Optional[Any] = None
+        self._comp_sig: Optional[Any] = None
+        self._net_targets_sig: Optional[str] = None
+        self._comp_widgets: List[Tuple[str, str, bool, Gtk.Widget]] = []
+        self._drive_widgets: List[Tuple[str, bool, bool, Gtk.Widget]] = []
+        self._cached_bstat: Optional[Dict[str, Any]] = None
+        self._cached_bstat_ts: float = 0.0
+        self._search_debounce_timer: Optional[int] = None
+        self._preview_worker_timer: Optional[int] = None
 
         self.selected_paths: List[Path] = []
         self._selection_anchor: Optional[Path] = None
@@ -520,6 +523,18 @@ class ProjectKWindow(Gtk.Window):
             except Exception:
                 pass
             self._save_paned_timer = None
+        if self._search_debounce_timer:
+            try:
+                GLib.source_remove(self._search_debounce_timer)
+            except Exception:
+                pass
+            self._search_debounce_timer = None
+        if self._preview_worker_timer:
+            try:
+                GLib.source_remove(self._preview_worker_timer)
+            except Exception:
+                pass
+            self._preview_worker_timer = None
         if self._vte_shell_tmp_dir is not None:
             try:
                 self._vte_shell_tmp_dir.cleanup()
@@ -1062,14 +1077,10 @@ class ProjectKWindow(Gtk.Window):
 
     def _build_column_headers(self) -> None:
         for ch in self.col_header_box.get_children():
-            for sg in self._col_size_groups.values():
-                if ch in sg.get_widgets():
-                    sg.remove_widget(ch)
             self.col_header_box.remove(ch)
 
         lead_spacer = Gtk.Box()
-        lead_spacer.set_size_request(44, -1)
-        self._col_size_groups["lead"].add_widget(lead_spacer)
+        lead_spacer.set_size_request(48, -1)
         self.col_header_box.pack_start(lead_spacer, False, False, 0)
 
         def _hdr(
@@ -1078,7 +1089,6 @@ class ProjectKWindow(Gtk.Window):
             xalign: float = 0.0,
             min_w: int = -1,
             expand: bool = False,
-            sg_key: Optional[str] = None,
         ) -> None:
             arrow = (" ↓" if self.sort_desc else " ↑") if self.sort_by == col_id else ""
             b = Gtk.Button(label=f"{title}{arrow}")
@@ -1092,14 +1102,12 @@ class ProjectKWindow(Gtk.Window):
                 b.set_size_request(min_w, -1)
             b.connect("clicked", lambda *_, cid=col_id: self.set_sort(cid))
             self._col_hdr_buttons[col_id] = b
-            if sg_key is not None:
-                self._col_size_groups[sg_key].add_widget(b)
             self.col_header_box.pack_start(b, expand, expand, 0)
 
         _hdr("name", "NOM", xalign=0.0, expand=True)
-        _hdr("type", "TYPE", xalign=0.0, min_w=104, sg_key="type")
-        _hdr("size", "TAILLE", xalign=1.0, min_w=68, sg_key="size")
-        _hdr("mtime", "MODIFIÉ", xalign=1.0, min_w=96, sg_key="mtime")
+        _hdr("type", "TYPE", xalign=0.0, min_w=104)
+        _hdr("size", "TAILLE", xalign=1.0, min_w=68)
+        _hdr("mtime", "MODIFIÉ", xalign=1.0, min_w=96)
 
     def _build_preview_pane(self) -> None:
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -1878,6 +1886,9 @@ class ProjectKWindow(Gtk.Window):
             self._sync_hud_settings_widgets()
         finally:
             self._suppress_settings_callbacks = False
+        self._cached_bstat_ts = 0.0
+        self._comp_sig = None
+        self._net_targets_sig = None
         self._apply_theme_css()
         self._apply_vte_colors()
         self.refresh_all()
@@ -2219,16 +2230,43 @@ class ProjectKWindow(Gtk.Window):
         self.breadcrumb_box.show_all()
 
     # --- Barre latérale : Emplacements / Épinglés / Disques & USB ---
+    def _set_sidebar_btn_active(self, btn: Gtk.Widget, is_cur: bool, active_icon_css: Optional[bool] = None) -> None:
+        ctx = btn.get_style_context()
+        ctx.remove_class("pk-ghost-active")
+        ctx.remove_class("pk-ghost")
+        ctx.add_class("pk-ghost-active" if is_cur else "pk-ghost")
+        if active_icon_css is None:
+            return
+        if isinstance(btn, Gtk.Container):
+            for ch in btn.get_children():
+                if isinstance(ch, Gtk.Container):
+                    for sub in ch.get_children():
+                        if isinstance(sub, Gtk.Image):
+                            ictx = sub.get_style_context()
+                            ictx.remove_class("pk-icon-dir")
+                            ictx.remove_class("pk-icon-file")
+                            ictx.add_class("pk-icon-dir" if active_icon_css else "pk-icon-file")
+                            break
+
     def _rebuild_places_sidebar(self) -> None:
         if not hasattr(self, "places_list_box"):
             return
+        places = discover_standard_places()
+        sig = [(pl["name"], pl["path"]) for pl in places]
+        cur_str = str(self.current_dir.resolve())
+        if sig == self._places_sig and self._places_widgets:
+            for p_str, btn in self._places_widgets:
+                is_cur = p_str == cur_str
+                self._set_sidebar_btn_active(btn, is_cur, active_icon_css=is_cur)
+            return
+        self._places_sig = sig
         for ch in self.places_list_box.get_children():
             self.places_list_box.remove(ch)
         self._places_widgets.clear()
-        cur_str = str(self.current_dir.resolve())
-        for pl in discover_standard_places():
+        for pl in places:
             p_path = Path(pl["path"])
-            is_cur = str(p_path.resolve()) == cur_str
+            p_res = str(p_path.resolve())
+            is_cur = p_res == cur_str
             btn = Gtk.Button()
             btn.set_relief(Gtk.ReliefStyle.NONE)
             btn.set_can_focus(False)
@@ -2247,14 +2285,39 @@ class ProjectKWindow(Gtk.Window):
             btn.connect("clicked", lambda *_, target=p_path: self.navigate_to(target))
             self._attach_drop_target(btn, lambda paths, dst=p_path: self._handle_dropped_paths(paths, dst, is_move=True), highlight_widget=btn)
             self.places_list_box.pack_start(btn, False, False, 0)
-            self._places_widgets.append((str(p_path), btn))
+            self._places_widgets.append((p_res, btn))
         self.places_list_box.show_all()
+
+    def _sync_drives_active_highlight(self) -> None:
+        if not self._drive_widgets:
+            return
+        cur_str = str(self.current_dir.resolve())
+        for mp, mounted, is_usb, btn_main in self._drive_widgets:
+            is_cur = bool(mounted and mp and (cur_str == mp or (mp != "/" and cur_str.startswith(mp.rstrip("/") + "/"))))
+            ctx = btn_main.get_style_context()
+            ctx.remove_class("pk-ghost-active")
+            ctx.remove_class("pk-ghost")
+            ctx.add_class("pk-ghost-active" if is_cur else "pk-ghost")
+            for vbox in btn_main.get_children():
+                if isinstance(vbox, Gtk.Box):
+                    for title_box in vbox.get_children():
+                        if isinstance(title_box, Gtk.Box):
+                            for sub in title_box.get_children():
+                                if isinstance(sub, Gtk.Image):
+                                    ictx = sub.get_style_context()
+                                    ictx.remove_class("pk-icon-dir")
+                                    ictx.remove_class("pk-icon-file")
+                                    ictx.add_class("pk-icon-dir" if (is_usb or is_cur) else "pk-icon-file")
+                                    break
+                            break
+                    break
 
     def _rebuild_drives_sidebar(self) -> None:
         if not hasattr(self, "drives_list_box"):
             return
         for ch in self.drives_list_box.get_children():
             self.drives_list_box.remove(ch)
+        self._drive_widgets.clear()
         if not self._volumes:
             lbl_none = Gtk.Label(label="aucun disque détecté", xalign=0)
             lbl_none.set_ellipsize(Pango.EllipsizeMode.END)
@@ -2327,6 +2390,7 @@ class ProjectKWindow(Gtk.Window):
             btn_main.set_tooltip_text("\n".join(tip_lines))
             btn_main.connect("clicked", lambda *_, v=vol: self._on_volume_clicked(v))
             btn_main.connect("button-press-event", self._on_volume_button_press, vol)
+            self._drive_widgets.append((mp, mounted, is_usb, btn_main))
             row.pack_start(btn_main, True, True, 0)
 
             if mounted and mp:
@@ -2465,9 +2529,14 @@ class ProjectKWindow(Gtk.Window):
     def _sync_network_targets_widgets(self) -> None:
         if not hasattr(self, "settings_targets_box"):
             return
+        targets = self.ai_agent.get_network_targets()
+        sig = json.dumps(targets, sort_keys=True)
+        if sig == self._net_targets_sig:
+            return
+        self._net_targets_sig = sig
         for child in self.settings_targets_box.get_children():
             self.settings_targets_box.remove(child)
-        for target in self.ai_agent.get_network_targets():
+        for target in targets:
             tid = str(target.get("id", ""))
             host = str(target.get("host", ""))
             user = str(target.get("user", "")).strip()
@@ -2519,69 +2588,102 @@ class ProjectKWindow(Gtk.Window):
 
         self._rebuild_places_sidebar()
 
-        for child in self.comp_list_box.get_children():
-            self.comp_list_box.remove(child)
-        for child in self.settings_pins_box.get_children():
-            self.settings_pins_box.remove(child)
-
-        for comp in self.storage_engine.get_compartments():
-            cid = comp["id"]
-            cpath = Path(comp["path"]).resolve()
-            is_file_pin = bool(comp.get("is_file"))
-            target_exists = bool(comp.get("exists", True))
-            is_current = (not is_file_pin) and (
-                self.current_dir == cpath
-                or (
-                    cid == self.active_compartment
-                    and str(self.current_dir).startswith(str(cpath) + "/")
-                    and cid != "user_root"
+        comps = self.storage_engine.get_compartments()
+        comp_sig = [
+            (c["id"], c["name"], c["path"], bool(c.get("is_file")), bool(c.get("exists", True)))
+            for c in comps
+        ]
+        cur_str = str(self.current_dir)
+        if comp_sig == self._comp_sig and self._comp_widgets:
+            for cid, cpath_str, is_file_pin, btn in self._comp_widgets:
+                is_current = (not is_file_pin) and (
+                    cur_str == cpath_str
+                    or (
+                        cid == self.active_compartment
+                        and cur_str.startswith(cpath_str + "/")
+                        and cid != "user_root"
+                    )
                 )
-            )
-            base_lbl = comp["name"] if is_file_pin else comp["name"].lower()
-            pin_icon = (
-                "dialog-warning-symbolic"
-                if not target_exists
-                else ("text-x-generic-symbolic" if is_file_pin else "folder-symbolic")
-            )
-            pin_icon_css = "pk-icon-dir" if (not is_file_pin and target_exists) else "pk-icon-file"
-            btn = Gtk.Button()
-            btn.set_relief(Gtk.ReliefStyle.NONE)
-            btn.set_can_focus(False)
-            btn.set_halign(Gtk.Align.FILL)
-            btn.add(_make_icon_label_box(pin_icon, base_lbl, pin_icon_css, pixel_size=13, spacing=6))
-            if target_exists:
-                btn.set_tooltip_text(f"{comp['path']} (Clic droit pour modifier/retirer)")
-            else:
-                btn.set_tooltip_text(f"Cible introuvable: {comp['path']} (Clic droit pour modifier/retirer)")
-            ctx = btn.get_style_context()
-            ctx.add_class("pk-ghost-active" if is_current else "pk-ghost")
-            btn.connect("clicked", self._on_compartment_selected, comp)
-            btn.connect("button-press-event", self._on_sidebar_item_button_press, comp)
-            if not is_file_pin and target_exists:
-                self._attach_drop_target(btn, lambda paths, dst=cpath: self._handle_dropped_paths(paths, dst, is_move=True), highlight_widget=btn)
-            self.comp_list_box.pack_start(btn, False, False, 0)
+                self._set_sidebar_btn_active(btn, is_current)
+        else:
+            self._comp_sig = comp_sig
+            for child in self.comp_list_box.get_children():
+                self.comp_list_box.remove(child)
+            for child in self.settings_pins_box.get_children():
+                self.settings_pins_box.remove(child)
+            self._comp_widgets.clear()
 
-            tag_btn = Gtk.Button(label=f"× {comp['name']}")
-            tag_btn.set_tooltip_text(f"Retirer {comp['path']} des épinglés")
-            tag_btn.get_style_context().add_class("pk-tag")
-            tag_btn.connect("clicked", self._on_remove_pin_clicked, cid)
-            self.settings_pins_box.add(tag_btn)
+            for comp in comps:
+                cid = comp["id"]
+                cpath = Path(comp["path"]).resolve()
+                cpath_str = str(cpath)
+                is_file_pin = bool(comp.get("is_file"))
+                target_exists = bool(comp.get("exists", True))
+                is_current = (not is_file_pin) and (
+                    self.current_dir == cpath
+                    or (
+                        cid == self.active_compartment
+                        and cur_str.startswith(cpath_str + "/")
+                        and cid != "user_root"
+                    )
+                )
+                base_lbl = comp["name"] if is_file_pin else comp["name"].lower()
+                pin_icon = (
+                    "dialog-warning-symbolic"
+                    if not target_exists
+                    else ("text-x-generic-symbolic" if is_file_pin else "folder-symbolic")
+                )
+                pin_icon_css = "pk-icon-dir" if (not is_file_pin and target_exists) else "pk-icon-file"
+                btn = Gtk.Button()
+                btn.set_relief(Gtk.ReliefStyle.NONE)
+                btn.set_can_focus(False)
+                btn.set_halign(Gtk.Align.FILL)
+                btn.add(_make_icon_label_box(pin_icon, base_lbl, pin_icon_css, pixel_size=13, spacing=6))
+                if target_exists:
+                    btn.set_tooltip_text(f"{comp['path']} (Clic droit pour modifier/retirer)")
+                else:
+                    btn.set_tooltip_text(f"Cible introuvable: {comp['path']} (Clic droit pour modifier/retirer)")
+                ctx = btn.get_style_context()
+                ctx.add_class("pk-ghost-active" if is_current else "pk-ghost")
+                btn.connect("clicked", self._on_compartment_selected, comp)
+                btn.connect("button-press-event", self._on_sidebar_item_button_press, comp)
+                if not is_file_pin and target_exists:
+                    self._attach_drop_target(btn, lambda paths, dst=cpath: self._handle_dropped_paths(paths, dst, is_move=True), highlight_widget=btn)
+                self.comp_list_box.pack_start(btn, False, False, 0)
+                self._comp_widgets.append((cid, cpath_str, is_file_pin, btn))
 
-        self.comp_list_box.show_all()
-        self.settings_pins_box.show_all()
+                tag_btn = Gtk.Button(label=f"× {comp['name']}")
+                tag_btn.set_tooltip_text(f"Retirer {comp['path']} des épinglés")
+                tag_btn.get_style_context().add_class("pk-tag")
+                tag_btn.connect("clicked", self._on_remove_pin_clicked, cid)
+                self.settings_pins_box.add(tag_btn)
+
+            self.comp_list_box.show_all()
+            self.settings_pins_box.show_all()
+
         if refresh_volumes:
             self._refresh_volumes_async(force=True)
-        else:
+        elif not self.drives_list_box.get_children():
             self._rebuild_drives_sidebar()
+        else:
+            self._sync_drives_active_highlight()
         self._sync_network_targets_widgets()
 
         home_str = str(Path.home())
-        cur_str = str(self.current_dir)
         pretty_path = "~" + cur_str[len(home_str) :] if cur_str.startswith(home_str) else cur_str
         self.lbl_path.set_text(pretty_path)
         self.lbl_path.set_tooltip_text(cur_str)
 
-        bstat = self.storage_engine.get_backend_status()
+        now_mono = time.monotonic()
+        force_bstat = (
+            refresh_volumes
+            or self._cached_bstat is None
+            or (now_mono - self._cached_bstat_ts) > 4.0
+        )
+        if force_bstat:
+            self._cached_bstat = self.storage_engine.get_backend_status()
+            self._cached_bstat_ts = now_mono
+        bstat = self._cached_bstat
         lock_state = "unlocked" if bstat["unlocked"] else "locked"
         cloud_tag = f"{bstat['configured_remote']}:ok" if bstat.get("remote_connected") else "cloud:local"
         status_txt = f"{cloud_tag}({bstat['vault_objects_count']}) • {lock_state}"
@@ -2618,10 +2720,13 @@ class ProjectKWindow(Gtk.Window):
             p = Path(it["abs_path"])
             is_dir = bool(it["is_dir"])
             t_lbl, _mime = describe_file_type(p, is_dir)
-            try:
-                mt = p.stat().st_mtime
-            except OSError:
-                mt = 0.0
+            if "mtime" in it:
+                mt = float(it["mtime"])
+            else:
+                try:
+                    mt = p.stat().st_mtime
+                except OSError:
+                    mt = 0.0
             copy_it = dict(it)
             copy_it["type_label"] = t_lbl
             copy_it["mtime"] = mt
@@ -2684,6 +2789,7 @@ class ProjectKWindow(Gtk.Window):
         self._row_widgets[abs_path] = row
 
         lead_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lead_box.set_size_request(48, -1)
         chk = self._make_check_button(item, abs_path)
         lead_box.pack_start(chk, False, False, 0)
 
@@ -2692,9 +2798,6 @@ class ProjectKWindow(Gtk.Window):
         img.set_pixel_size(15 if is_dir else 14)
         img.get_style_context().add_class("pk-icon-dir" if is_dir else "pk-icon-file")
         lead_box.pack_start(img, False, False, 0)
-        sg_lead = self._col_size_groups["lead"]
-        sg_lead.add_widget(lead_box)
-        self._col_row_sg_widgets.append((sg_lead, lead_box))
         row.pack_start(lead_box, False, False, 0)
 
         lbl_name = Gtk.Label(label=item["name"], xalign=0.0)
@@ -2714,29 +2817,25 @@ class ProjectKWindow(Gtk.Window):
             row.pack_start(btn_mode, False, False, 0)
 
         lbl_type = Gtk.Label(label=str(item.get("type_label") or ""), xalign=0.0)
-        lbl_type.set_width_chars(10)
+        lbl_type.set_size_request(104, -1)
+        lbl_type.set_max_width_chars(1)
         lbl_type.set_ellipsize(Pango.EllipsizeMode.END)
         lbl_type.get_style_context().add_class("pk-size-col")
-        sg_type = self._col_size_groups["type"]
-        sg_type.add_widget(lbl_type)
-        self._col_row_sg_widgets.append((sg_type, lbl_type))
         row.pack_start(lbl_type, False, False, 0)
 
         sz_txt = "—" if is_dir else format_bytes_human(int(item.get("size", 0)))
         lbl_sz = Gtk.Label(label=sz_txt, xalign=1.0)
-        lbl_sz.set_width_chars(9)
+        lbl_sz.set_size_request(68, -1)
+        lbl_sz.set_max_width_chars(1)
+        lbl_sz.set_ellipsize(Pango.EllipsizeMode.END)
         lbl_sz.get_style_context().add_class("pk-size-col")
-        sg_size = self._col_size_groups["size"]
-        sg_size.add_widget(lbl_sz)
-        self._col_row_sg_widgets.append((sg_size, lbl_sz))
         row.pack_start(lbl_sz, False, False, 0)
 
         lbl_mt = Gtk.Label(label=format_mtime_short(float(item.get("mtime", 0.0))), xalign=1.0)
-        lbl_mt.set_width_chars(12)
+        lbl_mt.set_size_request(96, -1)
+        lbl_mt.set_max_width_chars(1)
+        lbl_mt.set_ellipsize(Pango.EllipsizeMode.END)
         lbl_mt.get_style_context().add_class("pk-size-col")
-        sg_mt = self._col_size_groups["mtime"]
-        sg_mt.add_widget(lbl_mt)
-        self._col_row_sg_widgets.append((sg_mt, lbl_mt))
         row.pack_start(lbl_mt, False, False, 0)
 
         tip = f"{item['name']} — {item.get('type_label', '')} ({sz_txt})\nClic : sélectionner · Double-clic : ouvrir · Clic droit : actions"
@@ -2867,11 +2966,6 @@ class ProjectKWindow(Gtk.Window):
         self._items_by_path.clear()
         self._ordered_item_paths.clear()
 
-        for sg, w_old in self._col_row_sg_widgets:
-            if w_old in sg.get_widgets():
-                sg.remove_widget(w_old)
-        self._col_row_sg_widgets.clear()
-
         for child in self.files_box.get_children():
             self.files_box.remove(child)
 
@@ -2890,6 +2984,10 @@ class ProjectKWindow(Gtk.Window):
         present_keys = set(self._items_by_path.keys())
         self.selected_paths = [p for p in self.selected_paths if str(p) in present_keys]
 
+        chunk_init = 80
+        chunk_step = 60
+        use_chunking = len(ordered) > 120
+
         if not ordered:
             empty = Gtk.Label(
                 label="aucun résultat" if self.search_query else "dossier vide",
@@ -2898,6 +2996,7 @@ class ProjectKWindow(Gtk.Window):
             empty.set_margin_top(28)
             empty.get_style_context().add_class("pk-muted")
             self.files_box.pack_start(empty, False, False, 8)
+            self.files_box.show_all()
         elif self.view_mode == "grid":
             fb = Gtk.FlowBox()
             fb.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -2907,28 +3006,71 @@ class ProjectKWindow(Gtk.Window):
             fb.set_valign(Gtk.Align.START)
             fb.set_max_children_per_line(8)
             fb.set_min_children_per_line(2)
-            for it in ordered:
-                card = self._build_item_card_grid(it, gen)
-                fb.add(card)
+            first_slice = ordered[:chunk_init] if use_chunking else ordered
+            for it in first_slice:
+                fb.add(self._build_item_card_grid(it, gen))
             self.files_box.pack_start(fb, True, True, 4)
+            self.files_box.show_all()
+            if use_chunking:
+                state_idx = {"i": chunk_init}
+
+                def _append_grid_chunk() -> bool:
+                    if gen != self._render_generation:
+                        return False
+                    start = state_idx["i"]
+                    end = min(len(ordered), start + chunk_step)
+                    for it in ordered[start:end]:
+                        card = self._build_item_card_grid(it, gen)
+                        card.show_all()
+                        fb.add(card)
+                    state_idx["i"] = end
+                    return end < len(ordered)
+
+                GLib.idle_add(_append_grid_chunk)
         else:
             builder = self._build_item_row_compact if self.view_mode == "compact" else self._build_item_row_list
+            plan: List[Tuple[str, Any]] = []
             if dirs:
-                hdr_d = Gtk.Label(label=f"DOSSIERS ({len(dirs)})", xalign=0)
-                hdr_d.get_style_context().add_class("pk-list-section")
-                self.files_box.pack_start(hdr_d, False, False, 0)
+                plan.append(("hdr_d", f"DOSSIERS ({len(dirs)})"))
                 for it in dirs:
-                    self.files_box.pack_start(builder(it), False, False, 0)
+                    plan.append(("item", it))
             if files:
-                hdr_f = Gtk.Label(label=f"FICHIERS ({len(files)})", xalign=0)
-                hdr_f.get_style_context().add_class("pk-list-section")
-                if dirs:
-                    hdr_f.set_margin_top(4)
-                self.files_box.pack_start(hdr_f, False, False, 0)
+                plan.append(("hdr_f", f"FICHIERS ({len(files)})"))
                 for it in files:
-                    self.files_box.pack_start(builder(it), False, False, 0)
+                    plan.append(("item", it))
 
-        self.files_box.show_all()
+            def _emit_entry(kind: str, payload: Any) -> Gtk.Widget:
+                if kind in ("hdr_d", "hdr_f"):
+                    hdr = Gtk.Label(label=payload, xalign=0)
+                    hdr.get_style_context().add_class("pk-list-section")
+                    if kind == "hdr_f" and dirs:
+                        hdr.set_margin_top(4)
+                    self.files_box.pack_start(hdr, False, False, 0)
+                    return hdr
+                w_row = builder(payload)
+                self.files_box.pack_start(w_row, False, False, 0)
+                return w_row
+
+            first_n = min(len(plan), chunk_init + 2) if use_chunking else len(plan)
+            for idx in range(first_n):
+                _emit_entry(plan[idx][0], plan[idx][1])
+            self.files_box.show_all()
+            if use_chunking and first_n < len(plan):
+                state_idx = {"i": first_n}
+
+                def _append_list_chunk() -> bool:
+                    if gen != self._render_generation:
+                        return False
+                    start = state_idx["i"]
+                    end = min(len(plan), start + chunk_step)
+                    for idx in range(start, end):
+                        w = _emit_entry(plan[idx][0], plan[idx][1])
+                        w.show_all()
+                    state_idx["i"] = end
+                    return end < len(plan)
+
+                GLib.idle_add(_append_list_chunk)
+
         self._sync_selection_ui()
         self._sync_status_bar(len(dirs), len(files))
         self._update_preview_pane()
@@ -3115,6 +3257,12 @@ class ProjectKWindow(Gtk.Window):
     def _update_preview_pane(self) -> None:
         if not hasattr(self, "preview_content_box") or not self.show_preview_pane:
             return
+        if self._preview_worker_timer:
+            try:
+                GLib.source_remove(self._preview_worker_timer)
+            except Exception:
+                pass
+            self._preview_worker_timer = None
         self._preview_generation += 1
         gen = self._preview_generation
         for ch in self.preview_content_box.get_children():
@@ -3316,7 +3464,7 @@ class ProjectKWindow(Gtk.Window):
             elif data.get("kind") == "pdf" and data.get("ppm"):
                 pw, ph, raw_rgb = data["ppm"]
                 pb = _pixbuf_from_ppm(pw, ph, raw_rgb)
-            dir_stats = compute_directory_stats(path, max_entries=12000) if meta["is_dir"] and path.exists() else None
+            dir_stats = compute_directory_stats(path, max_entries=2500) if meta["is_dir"] and path.exists() else None
 
             def _apply() -> bool:
                 if gen != self._preview_generation:
@@ -3345,7 +3493,13 @@ class ProjectKWindow(Gtk.Window):
 
             GLib.idle_add(_apply)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        def _launch_worker() -> bool:
+            self._preview_worker_timer = None
+            if gen == self._preview_generation:
+                threading.Thread(target=_worker, daemon=True).start()
+            return False
+
+        self._preview_worker_timer = GLib.timeout_add(110, _launch_worker)
 
     # --- Gestion de la Colonne Gauche (Épinglés) ---
     def _get_item_mode(self, target: Path) -> str:
@@ -4658,6 +4812,7 @@ class ProjectKWindow(Gtk.Window):
                         target.unlink(missing_ok=True)
                     else:
                         self.storage_engine.set_item_mode(target, "cloud")
+                        self._cached_bstat_ts = 0.0
             except Exception:
                 pass
         dlg.destroy()
@@ -4993,12 +5148,36 @@ class ProjectKWindow(Gtk.Window):
 
     def _on_omnibar_changed(self, entry: Gtk.Entry) -> None:
         txt = entry.get_text().strip()
+        if self._search_debounce_timer:
+            try:
+                GLib.source_remove(self._search_debounce_timer)
+            except Exception:
+                pass
+            self._search_debounce_timer = None
         if txt.startswith(("?", "+", "~", "/")):
             return
+        if txt == "":
+            if not self.search_query:
+                return
+            self.search_query = ""
+            self.refresh_files()
+            return
         self.search_query = txt
-        self.refresh_files()
+
+        def _fire_search() -> bool:
+            self._search_debounce_timer = None
+            self.refresh_files()
+            return False
+
+        self._search_debounce_timer = GLib.timeout_add(110, _fire_search)
 
     def _on_omnibar_activate(self, entry: Gtk.Entry) -> None:
+        if self._search_debounce_timer:
+            try:
+                GLib.source_remove(self._search_debounce_timer)
+            except Exception:
+                pass
+            self._search_debounce_timer = None
         txt = entry.get_text().strip()
         if not txt:
             return
@@ -5098,6 +5277,7 @@ class ProjectKWindow(Gtk.Window):
                 mode_lbl = res.get("mode_label", res.get("mode", ""))
 
                 def _on_ok() -> bool:
+                    self._cached_bstat_ts = 0.0
                     self.refresh_all()
                     self._show_status_notice(f"mode → {mode_lbl}")
                     return False
@@ -5107,6 +5287,7 @@ class ProjectKWindow(Gtk.Window):
                 err_msg = str(e)
 
                 def _on_err() -> bool:
+                    self._cached_bstat_ts = 0.0
                     self.refresh_all()
                     self._show_status_notice(f"erreur: {err_msg}")
                     return False
@@ -5184,6 +5365,9 @@ class ProjectKWindow(Gtk.Window):
     def _on_theme_clicked(self, btn: Optional[Gtk.Button], theme_id: str) -> None:
         self.theme_engine.set_active_theme(theme_id)
         self._record_own_settings_mtime()
+        self._cached_bstat_ts = 0.0
+        self._comp_sig = None
+        self._net_targets_sig = None
         self._apply_theme_css()
         self._apply_vte_colors()
         self.refresh_all()
@@ -5358,9 +5542,11 @@ class ProjectKWindow(Gtk.Window):
         ok, msg = self.storage_engine.set_or_unlock_master_password(pwd)
         self._show_status_notice(msg)
         if ok:
+            self._cached_bstat_ts = 0.0
             self.refresh_all()
 
     def _on_connect_gdrive_clicked(self, btn: Gtk.Button) -> None:
+        self._cached_bstat_ts = 0.0
         bstat = self.storage_engine.get_backend_status()
         gdrive_dir = self.storage_engine.gdrive_dir
         if bstat.get("remote_connected"):
@@ -5395,6 +5581,7 @@ class ProjectKWindow(Gtk.Window):
 
             def done() -> bool:
                 btn.set_sensitive(True)
+                self._cached_bstat_ts = 0.0
                 self.refresh_all()
                 self._show_status_notice(msg)
                 return False

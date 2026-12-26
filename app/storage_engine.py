@@ -1048,6 +1048,42 @@ class StorageEngine:
         except Exception as e:
             return False, f"Erreur sync rclone: {e}"
 
+    def _is_cloud_tracked(
+        self,
+        local_path: Path,
+        key: str,
+        is_dir: bool = False,
+        reload_state: bool = True,
+    ) -> bool:
+        """Retourne True uniquement si des indices locaux montrent un suivi cloud/coffre (< 0.05 ms, zéro réseau)."""
+        if self._stub_path(local_path).exists():
+            return True
+        if self._vault_target(key, ensure_parent=False).exists():
+            return True
+        if is_dir and (self.vault_dir / key).is_dir():
+            return True
+        try:
+            gd_str = str(self.gdrive_dir.resolve())
+            lp_str = str(local_path.resolve())
+            if lp_str == gd_str or lp_str.startswith(gd_str + "/"):
+                return True
+        except OSError:
+            pass
+        st = self._load_state() if reload_state else self.state
+        if reload_state:
+            self.state = st
+        files_map = st.get("files") if isinstance(st, dict) else None
+        if isinstance(files_map, dict):
+            meta = files_map.get(key)
+            if isinstance(meta, dict) and meta.get("mode") in ("cloud", "synced"):
+                return True
+            if is_dir:
+                prefix = key + "/"
+                for k, v in files_map.items():
+                    if k.startswith(prefix) and isinstance(v, dict) and v.get("mode") in ("cloud", "synced"):
+                        return True
+        return False
+
     # --- Navigation Réelle dans n'importe quel Dossier ---
     def list_directory(
         self, dir_path: Union[str, Path], search_query: str = "", show_hidden: Optional[bool] = None
@@ -1060,51 +1096,99 @@ class StorageEngine:
             show_hidden = bool(self.settings.get("show_hidden_files", False))
 
         self.state = self._load_state()
-        gdrive_root = str(self.gdrive_dir.resolve())
+        files_map = self.state.get("files") if isinstance(self.state, dict) else None
+        gdrive_resolved = self.gdrive_dir.resolve()
+        home_resolved = Path.home().resolve()
+        dpath_str = str(dpath)
+        gdrive_str = str(gdrive_resolved)
+        in_gdrive = dpath_str == gdrive_str or dpath_str.startswith(gdrive_str + "/")
+        q_low = search_query.lower() if search_query else ""
+
+        if self.isolated:
+            try:
+                rel_d = str(dpath.relative_to(self.root_dir))
+            except ValueError:
+                rel_d = dpath_str.lstrip("/")
+            dir_key_prefix = "" if rel_d in ("", ".") else rel_d
+        elif not in_gdrive:
+            machine = self.get_machine_name()
+            try:
+                rel_h = str(dpath.relative_to(home_resolved))
+                dir_key_prefix = machine if rel_h in ("", ".") else f"{machine}/{rel_h}"
+            except ValueError:
+                dir_key_prefix = f"{machine}/{dpath_str.lstrip('/')}"
+        else:
+            dir_key_prefix = ""
+
+        vault_sub = (self.vault_dir / dir_key_prefix) if dir_key_prefix else self.vault_dir
+        vault_sub_exists = (not in_gdrive) and vault_sub.exists()
+
         items: Dict[str, Dict[str, Any]] = {}
         try:
-            entries = sorted(dpath.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+            with os.scandir(str(dpath)) as it:
+                entries = list(it)
         except PermissionError:
             return []
 
         for entry in entries:
-            if entry.name in (".pk_initialized",):
+            name = entry.name
+            if name in (".pk_initialized",):
                 continue
-            if not show_hidden and entry.name.startswith(".") and not entry.name.endswith(".pkcloud"):
+            is_stub = name.endswith(".pkcloud")
+            if not show_hidden and name.startswith(".") and not is_stub:
                 continue
 
-            is_stub = entry.name.endswith(".pkcloud")
             if is_stub:
-                real_name = entry.name[: -len(".pkcloud")]
+                real_name = name[: -len(".pkcloud")]
+                if q_low and q_low not in real_name.lower():
+                    continue
                 real_path = dpath / real_name
                 _, key = self._normalize_key(real_path)
                 try:
-                    meta = json.loads(entry.read_text(encoding="utf-8"))
+                    meta = json.loads(Path(entry.path).read_text(encoding="utf-8"))
                     size = int(meta.get("size", 0))
                 except Exception:
                     size = 0
+                try:
+                    mtime = entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    mtime = 0.0
                 mode = "cloud"
                 is_dir = False
+                in_cloud_vault = self._vault_target(key, ensure_parent=False).exists()
             else:
-                real_name = entry.name
-                real_path = entry
-                _, key = self._normalize_key(real_path)
-                is_dir = entry.is_dir()
+                real_name = name
+                if q_low and q_low not in real_name.lower():
+                    continue
+                real_path = dpath / real_name
+                is_sym = entry.is_symlink()
                 try:
-                    size = 0 if is_dir else entry.stat().st_size
+                    is_dir = entry.is_dir()
+                except OSError:
+                    is_dir = False
+                try:
+                    st = entry.stat()
+                    size = 0 if is_dir else st.st_size
+                    mtime = st.st_mtime
                 except OSError:
                     size = 0
-                default_entry_mode = "cloud" if str(real_path).startswith(gdrive_root) else "local"
-                files_map = self.state.get("files") if isinstance(self.state, dict) else None
+                    mtime = 0.0
+                if in_gdrive or is_sym:
+                    _, key = self._normalize_key(real_path)
+                else:
+                    key = f"{dir_key_prefix}/{real_name}" if dir_key_prefix else real_name
+                default_entry_mode = "cloud" if in_gdrive else "local"
                 entry_meta = files_map.get(key) if isinstance(files_map, dict) else None
                 mode = (
                     entry_meta.get("mode", default_entry_mode)
                     if isinstance(entry_meta, dict)
                     else default_entry_mode
                 )
-
-            if search_query and search_query.lower() not in real_name.lower():
-                continue
+                in_cloud_vault = (
+                    self._vault_target(key, ensure_parent=False).exists()
+                    if (in_gdrive or vault_sub_exists)
+                    else False
+                )
 
             items[real_name] = {
                 "name": real_name,
@@ -1112,12 +1196,13 @@ class StorageEngine:
                 "abs_path": str(real_path),
                 "is_dir": is_dir,
                 "size": size,
+                "mtime": mtime,
                 "mode": mode,
                 "mode_label": self.MODE_LABELS.get(mode, mode),
-                "in_cloud_vault": self._vault_target(key, ensure_parent=False).exists(),
+                "in_cloud_vault": in_cloud_vault,
             }
 
-        return list(items.values())
+        return sorted(items.values(), key=lambda x: (not x["is_dir"], x["name"].lower()))
 
     def list_compartment_items(self, compartment_id: str, search_query: str = "") -> List[Dict[str, Any]]:
         cpath = self.get_compartment_path(compartment_id)
@@ -1137,7 +1222,15 @@ class StorageEngine:
         target = (Path(os.path.expanduser(str(parent_dir))) / filename).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        return self.set_item_mode(target, mode)
+        local_path, key = self._normalize_key(target)
+        if mode == "local" and not self._is_cloud_tracked(local_path, key, is_dir=False):
+            return {
+                "rel_path": key,
+                "abs_path": str(local_path),
+                "mode": "local",
+                "mode_label": self.MODE_LABELS["local"],
+            }
+        return self.set_item_mode(local_path, mode)
 
     def create_file(
         self, compartment_id: str, filename: str, content: str = "", mode: Optional[str] = None
@@ -1161,6 +1254,16 @@ class StorageEngine:
         _, new_key = self._normalize_key(target)
 
         was_dir = old_path.is_dir()
+        self.state = self._load_state()
+        was_cloud_tracked = self._is_cloud_tracked(old_path, old_key, is_dir=was_dir, reload_state=False)
+        files_map_old = self.state.get("files") if isinstance(self.state, dict) else None
+        state_has_key = False
+        if isinstance(files_map_old, dict):
+            prefix_old = old_key + "/"
+            state_has_key = old_key in files_map_old or any(
+                k.startswith(prefix_old) for k in files_map_old
+            )
+
         if old_stub.exists() and not old_path.exists():
             new_stub = self._stub_path(target)
             old_stub.rename(new_stub)
@@ -1190,8 +1293,8 @@ class StorageEngine:
             new_vdir.parent.mkdir(parents=True, exist_ok=True)
             old_vdir.rename(new_vdir)
 
-        # Synchronise le coffre distant si connecté
-        if self._rclone_available():
+        # Synchronise le coffre distant uniquement si l'élément est suivi par le cloud
+        if was_cloud_tracked and self._rclone_available():
             connected, remote = self.is_remote_connected()
             if connected and remote:
                 rvault = self._remote_vault_dir()
@@ -1214,23 +1317,24 @@ class StorageEngine:
                         check=True,
                     )
 
-        # Met à jour storage_state.json atomiquement
-        def _remap(st: Dict[str, Any]) -> None:
-            files = st.get("files")
-            if not isinstance(files, dict):
-                files = {}
-            updated: Dict[str, Any] = {}
-            prefix = old_key + "/"
-            for k, v in files.items():
-                if k == old_key:
-                    updated[new_key] = v
-                elif k.startswith(prefix):
-                    updated[new_key + "/" + k[len(prefix) :]] = v
-                else:
-                    updated[k] = v
-            st["files"] = updated
+        # Met à jour storage_state.json atomiquement uniquement si référencé
+        if state_has_key:
+            def _remap(st: Dict[str, Any]) -> None:
+                files = st.get("files")
+                if not isinstance(files, dict):
+                    files = {}
+                updated: Dict[str, Any] = {}
+                prefix = old_key + "/"
+                for k, v in files.items():
+                    if k == old_key:
+                        updated[new_key] = v
+                    elif k.startswith(prefix):
+                        updated[new_key + "/" + k[len(prefix) :]] = v
+                    else:
+                        updated[k] = v
+                st["files"] = updated
 
-        self._update_state(_remap)
+            self._update_state(_remap)
         return target
 
     def delete_item(self, item_path: Union[str, Path]) -> Path:
@@ -1242,6 +1346,16 @@ class StorageEngine:
             raise FileNotFoundError(f"Introuvable: {p}")
 
         was_dir = actual.is_dir()
+        self.state = self._load_state()
+        was_cloud_tracked = self._is_cloud_tracked(p, key, is_dir=was_dir, reload_state=False)
+        files_map_old = self.state.get("files") if isinstance(self.state, dict) else None
+        state_has_key = False
+        if isinstance(files_map_old, dict):
+            prefix_old = key + "/"
+            state_has_key = key in files_map_old or any(
+                k.startswith(prefix_old) for k in files_map_old
+            )
+
         dest = self.trash_dir / f"{actual.name}.{int(time.time())}"
         shutil.move(str(actual), str(dest))
         if stub.exists() and stub != actual:
@@ -1255,8 +1369,8 @@ class StorageEngine:
         if vdir.exists() and vdir.is_dir():
             shutil.rmtree(vdir, ignore_errors=True)
 
-        # Nettoie coffre distant
-        if self._rclone_available():
+        # Nettoie coffre distant uniquement si l'élément est suivi par le cloud
+        if was_cloud_tracked and self._rclone_available():
             connected, remote = self.is_remote_connected()
             if connected and remote:
                 rvault = self._remote_vault_dir()
@@ -1271,18 +1385,19 @@ class StorageEngine:
                         check=True,
                     )
 
-        # Nettoie storage_state.json atomiquement
-        def _purge_state(st: Dict[str, Any]) -> None:
-            files = st.get("files")
-            if not isinstance(files, dict):
-                st["files"] = {}
-                return
-            prefix = key + "/"
-            st["files"] = {
-                k: v for k, v in files.items() if k != key and not k.startswith(prefix)
-            }
+        # Nettoie storage_state.json atomiquement uniquement si référencé
+        if state_has_key:
+            def _purge_state(st: Dict[str, Any]) -> None:
+                files = st.get("files")
+                if not isinstance(files, dict):
+                    st["files"] = {}
+                    return
+                prefix = key + "/"
+                st["files"] = {
+                    k: v for k, v in files.items() if k != key and not k.startswith(prefix)
+                }
 
-        self._update_state(_purge_state)
+            self._update_state(_purge_state)
         return dest
 
     def paste_item(self, src_path: Union[str, Path], dest_dir: Union[str, Path], is_cut: bool = False) -> Path:
@@ -1632,7 +1747,8 @@ class StorageEngine:
 
         # 1. Exécute le transfert Local <-> Cloud AVANT de valider l'état
         if new_mode == "local":
-            self._pull_from_cloud_vault(local_path, key, remove_cloud=True)
+            if not (local_path.exists() and not self._is_cloud_tracked(local_path, key, is_dir=local_path.is_dir())):
+                self._pull_from_cloud_vault(local_path, key, remove_cloud=True)
             if not local_path.exists():
                 raise RuntimeError(
                     f"Impossible de restaurer '{local_path.name}' en local depuis le coffre Cloud."

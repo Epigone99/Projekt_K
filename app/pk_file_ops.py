@@ -556,39 +556,39 @@ def describe_file_type(path: Path, is_dir: bool) -> Tuple[str, str]:
     if is_dir:
         return ("Dossier", "inode/directory")
     ext = path.suffix.lower()
-    mime, _ = mimetypes.guess_type(str(path))
     if ext in IMAGE_EXTENSIONS:
-        return (f"Image {ext[1:].upper()}", mime or "image/*")
+        return (f"Image {ext[1:].upper()}", f"image/{ext[1:]}")
     if ext in PDF_EXTENSIONS:
-        return ("Document PDF", mime or "application/pdf")
+        return ("Document PDF", "application/pdf")
     if ext == ".docx":
-        return ("Document Word", mime or "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        return ("Document Word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     if ext == ".odt":
-        return ("Document ODT", mime or "application/vnd.oasis.opendocument.text")
+        return ("Document ODT", "application/vnd.oasis.opendocument.text")
     if ext == ".md":
-        return ("Markdown", mime or "text/markdown")
+        return ("Markdown", "text/markdown")
     if ext in SPREADSHEET_EXTENSIONS:
-        return (f"Tableur {ext[1:].upper()}", mime or "text/csv")
+        return (f"Tableur {ext[1:].upper()}", "text/csv")
     if ext in ARCHIVE_EXTENSIONS:
-        return (f"Archive {ext[1:].upper()}", mime or "application/octet-stream")
+        return (f"Archive {ext[1:].upper()}", "application/octet-stream")
     if ext in VIDEO_EXTENSIONS:
-        return (f"Vidéo {ext[1:].upper()}", mime or "video/*")
+        return (f"Vidéo {ext[1:].upper()}", f"video/{ext[1:]}")
     if ext in AUDIO_EXTENSIONS:
-        return (f"Audio {ext[1:].upper()}", mime or "audio/*")
+        return (f"Audio {ext[1:].upper()}", f"audio/{ext[1:]}")
     if ext == ".py":
-        return ("Script Python", mime or "text/x-python")
+        return ("Script Python", "text/x-python")
     if ext in (".sh", ".bash", ".zsh", ".fish"):
-        return ("Script Shell", mime or "application/x-sh")
+        return ("Script Shell", "application/x-sh")
     if ext in (".js", ".mjs", ".ts", ".tsx", ".jsx"):
-        return (f"Code {ext[1:].upper()}", mime or "text/javascript")
+        return (f"Code {ext[1:].upper()}", "text/javascript")
     if ext in (".c", ".h", ".cpp", ".hpp", ".rs", ".go", ".lua"):
-        return (f"Source {ext[1:].upper()}", mime or "text/plain")
+        return (f"Source {ext[1:].upper()}", "text/plain")
     if ext == ".json":
-        return ("JSON", mime or "application/json")
+        return ("JSON", "application/json")
     if ext in (".yaml", ".yml", ".toml", ".ini", ".conf"):
-        return (f"Config {ext[1:].upper()}", mime or "text/plain")
+        return (f"Config {ext[1:].upper()}", "text/plain")
     if ext in (".txt", ".log"):
-        return ("Texte", mime or "text/plain")
+        return ("Texte", "text/plain")
+    mime, _ = mimetypes.guess_type(str(path))
     if mime and (mime.startswith("text/") or mime in TEXT_EXTRA_MIMES):
         return (f"Texte ({ext[1:].upper()})" if ext else "Texte", mime)
     return (f"Fichier {ext[1:].upper()}" if ext else "Fichier binaire", mime or "application/octet-stream")
