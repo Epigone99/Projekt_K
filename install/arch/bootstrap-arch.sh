@@ -267,7 +267,7 @@ for _rc in "${TARGET_HOME}/.bashrc" "${TARGET_HOME}/.zshrc"; do
         cat >> "$_rc" <<'PKFETCH'
 
 # Project_K — Tarot Fastfetch
-if [[ $- == *i* && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+if [[ $- == *i* && "${PK_NO_FETCH:-0}" != "1" && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
     PK_FETCH_SHLVL="$SHLVL"
     "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
 fi

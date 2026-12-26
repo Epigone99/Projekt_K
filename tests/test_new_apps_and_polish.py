@@ -4572,6 +4572,28 @@ Install Reason  : Installed as a dependency for another package
         self.assertEqual(handler.handle_method("ShowFolders", [file_uri]), [str(folder)])
         self.assertEqual(launched, [str(sample_file), str(folder)])
 
+        # Le terminal VTE intégré de Fichiers · K ne doit pas déclencher la carte de tarot Fastfetch
+        with mock.patch.dict(os.environ, {"KITTY_WINDOW_ID": "42"}):
+            for sh in ("/usr/bin/zsh", "/bin/bash", "/usr/bin/fish"):
+                _argv, envv = win._prepare_vte_shell_spawn(sh)
+                self.assertIn("PK_NO_FETCH=1", envv, f"Missing PK_NO_FETCH=1 for {sh}")
+                self.assertIn("PK_EMBEDDED_TERM=1", envv, f"Missing PK_EMBEDDED_TERM=1 for {sh}")
+                self.assertFalse(any(e.startswith("KITTY_WINDOW_ID=") for e in envv), f"KITTY_WINDOW_ID leaked for {sh}")
+
+        import subprocess
+
+        fetch_script = REPO_ROOT / "overlay-os" / "fastfetch" / "pk-fetch.sh"
+        res_fetch = subprocess.run(
+            [str(fetch_script)],
+            env={**os.environ, "PK_NO_FETCH": "1"},
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(res_fetch.returncode, 0)
+        self.assertEqual(res_fetch.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1206,6 +1206,13 @@ class ProjectKWindow(Gtk.Window):
                 pass
             self._vte_shell_tmp_dir = None
 
+        env_map = os.environ.copy()
+        env_map["TERM"] = "xterm-256color"
+        env_map["COLORTERM"] = "truecolor"
+        env_map["PK_NO_FETCH"] = "1"
+        env_map["PK_EMBEDDED_TERM"] = "1"
+        env_map.pop("KITTY_WINDOW_ID", None)
+
         if shell_name == "zsh":
             tmp_dir = tempfile.TemporaryDirectory(prefix="pk_vte_zsh_")
             self._vte_shell_tmp_dir = tmp_dir
@@ -1233,9 +1240,6 @@ class ProjectKWindow(Gtk.Window):
                 'add-zsh-hook chpwd _pk_clear_async_chpwd\n',
                 encoding="utf-8",
             )
-            env_map = os.environ.copy()
-            env_map["TERM"] = "xterm-256color"
-            env_map["COLORTERM"] = "truecolor"
             orig_zdot = env_map.get("ZDOTDIR")
             if orig_zdot is not None:
                 env_map["_PK_ORIG_ZDOTDIR"] = orig_zdot
@@ -1270,7 +1274,7 @@ class ProjectKWindow(Gtk.Window):
                 encoding="utf-8",
             )
             self._vte_autoclear_hooked = True
-            return [shell, "--rcfile", str(rc_file)], []
+            return [shell, "--rcfile", str(rc_file)], [f"{k}={v}" for k, v in env_map.items()]
 
         if shell_name == "fish":
             self._vte_autoclear_hooked = True
@@ -1278,10 +1282,10 @@ class ProjectKWindow(Gtk.Window):
                 shell,
                 "-C",
                 'function _pk_autoclear --on-event fish_preexec; printf "\\e[2J\\e[3J\\e[H"; end',
-            ], []
+            ], [f"{k}={v}" for k, v in env_map.items()]
 
         self._vte_autoclear_hooked = False
-        return [shell], []
+        return [shell], [f"{k}={v}" for k, v in env_map.items()]
 
     def _spawn_shell_in_vte(self) -> None:
         shell = os.environ.get("SHELL", "/bin/bash")

@@ -2,6 +2,10 @@
 # Project_K — Fastfetch aléatoire avec le deck de cartes de Tarot Cyberpunk
 set -euo pipefail
 
+if [[ "${PK_NO_FETCH:-0}" == "1" || "${PK_EMBEDDED_TERM:-0}" == "1" ]]; then
+    exit 0
+fi
+
 if ! command -v fastfetch >/dev/null 2>&1; then
     exit 0
 fi

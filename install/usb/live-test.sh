@@ -520,7 +520,7 @@ for _rc in "/home/${PK_USER}/.bashrc" "/home/${PK_USER}/.zshrc"; do
         cat >> "$_rc" <<'PKFETCH'
 
 # Project_K — Tarot Fastfetch (pas sur tty1 avant Hyprland)
-if [[ $- == *i* && "$(tty 2>/dev/null)" != "/dev/tty1" && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
+if [[ $- == *i* && "$(tty 2>/dev/null)" != "/dev/tty1" && "${PK_NO_FETCH:-0}" != "1" && "${PK_FETCH_SHLVL:-0}" != "$SHLVL" && -x "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh" ]]; then
     PK_FETCH_SHLVL="$SHLVL"
     "$HOME/.config/project_k/overlay-os/fastfetch/pk-fetch.sh"
 fi
