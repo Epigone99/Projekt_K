@@ -1098,7 +1098,9 @@ int shelld_notify_init(void) {
     if (!getenv("PROJECT_K_DRY_RUN") || strcmp(getenv("PROJECT_K_DRY_RUN"), "1") != 0) {
         g_dbus_node = g_dbus_node_info_new_for_xml(NOTIFY_XML, NULL);
         g_dbus_owner_id = g_bus_own_name(
-            G_BUS_TYPE_SESSION, "org.freedesktop.Notifications", G_BUS_NAME_OWNER_FLAGS_NONE,
+            G_BUS_TYPE_SESSION,
+            "org.freedesktop.Notifications",
+            G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT | G_BUS_NAME_OWNER_FLAGS_REPLACE,
             on_bus_acquired, NULL, NULL, NULL, NULL
         );
     }
