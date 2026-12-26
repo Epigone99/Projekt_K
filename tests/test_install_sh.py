@@ -83,6 +83,18 @@ class TestInstallSh(unittest.TestCase):
         self.assertIn("pk-vault@project-k.local", pol["ExtensionSettings"])
         xpi_bytes_1 = (prof_dir / "extensions" / "pk-vault@project-k.local.xpi").read_bytes()
 
+        desktop_txt = desktop_file.read_text(encoding="utf-8")
+        self.assertIn("MimeType=inode/directory;", desktop_txt)
+        self.assertIn("app %U", desktop_txt)
+
+        fm_service = self.home / ".local" / "share" / "dbus-1" / "services" / "org.freedesktop.FileManager1.service"
+        self.assertTrue(fm_service.is_file(), f"Missing FileManager1 D-Bus service: {fm_service}")
+        self.assertIn("pk-filemanager-dbus.py", fm_service.read_text(encoding="utf-8"))
+
+        mimeapps = self.home / ".config" / "mimeapps.list"
+        self.assertTrue(mimeapps.is_file(), f"Missing mimeapps.list: {mimeapps}")
+        self.assertIn("inode/directory=project-k.desktop", mimeapps.read_text(encoding="utf-8"))
+
         # Second run must be strictly idempotent (including deterministic XPI bytes)
         r2 = self._run_install("--full", "--home", str(self.home), "--prefix", str(self.prefix))
         self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)

@@ -154,7 +154,12 @@ def _launch_module(
 
 
 def cmd_app(args: argparse.Namespace) -> int:
-    return _launch_module(PROJECT_ROOT / "app" / "main.py", args, "Application Centrale Project_K")
+    extra: List[str] = []
+    if getattr(args, "select_path", None):
+        extra.extend(["--select", str(args.select_path)])
+    if getattr(args, "path", None):
+        extra.append(str(args.path))
+    return _launch_module(PROJECT_ROOT / "app" / "main.py", args, "Application Centrale Project_K", extra_args=extra)
 
 
 def cmd_hub(args: argparse.Namespace) -> int:
@@ -1164,6 +1169,8 @@ def build_parser() -> argparse.ArgumentParser:
     # app
     p_app = sub.add_parser("app", parents=[json_parent], help="Lancer ou vérifier l'Application Centrale Project_K")
     _add_launch_flags(p_app)
+    p_app.add_argument("--select", dest="select_path", type=str, default=None, help="Fichier à sélectionner dans le dossier")
+    p_app.add_argument("path", nargs="?", default=None, help="Dossier, fichier ou URI file:// à ouvrir")
 
     # hub
     p_hub = sub.add_parser("hub", parents=[json_parent], help="Lancer le Hub de la suite d'applications Project_K")

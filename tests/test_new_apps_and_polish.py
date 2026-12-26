@@ -4506,6 +4506,72 @@ Install Reason  : Installed as a dependency for another package
         self.assertIn('"netmap3d": cmd_netmap3d', pkctl_txt)
         self.assertIn('name  = "pk-netmap3d"', lua_txt)
 
+    def test_files_app_open_folder_select_file_and_dbus_filemanager1(self) -> None:
+        import importlib.util
+        import urllib.parse
+        from gi.repository import Gio
+        from app.main import ProjectKWindow, resolve_target_path_arg
+        from app.storage_engine import StorageEngine
+
+        folder = self.troot / "Téléchargements test"
+        folder.mkdir()
+        sample_file = folder / "mon image été.png"
+        sample_file.write_bytes(b"PNG")
+        missing_in_folder = folder / "absent.png"
+        file_uri = "file://" + urllib.parse.quote(str(sample_file))
+
+        self.assertEqual(resolve_target_path_arg(str(folder)), (folder.resolve(), None))
+        self.assertEqual(resolve_target_path_arg(str(sample_file)), (folder.resolve(), sample_file.resolve()))
+        self.assertEqual(resolve_target_path_arg(file_uri), (folder.resolve(), sample_file.resolve()))
+        self.assertEqual(resolve_target_path_arg(str(missing_in_folder)), (folder.resolve(), None))
+        self.assertEqual(resolve_target_path_arg(""), (None, None))
+
+        cfg_path = self.troot / "files_cfg.json"
+        te = ThemeEngine(
+            config_path=cfg_path,
+            themes_dir=REPO_ROOT / "config" / "themes",
+            export_root=self.troot / "files_exp",
+            dry_run=True,
+        )
+        se = StorageEngine(
+            config_path=cfg_path,
+            state_path=self.troot / "files_state.json",
+            dry_run=True,
+            enable_mount_cleanup=False,
+        )
+        win = ProjectKWindow(
+            theme_engine=te,
+            storage_engine=se,
+            start_timers=False,
+            spawn_shell=False,
+            export_on_init=False,
+            initial_path=file_uri,
+        )
+        self.addCleanup(win.destroy)
+        self.assertEqual(win.current_dir, folder.resolve())
+        self.assertEqual(win.selected_item_path, sample_file.resolve())
+        row_w = win._row_widgets.get(str(sample_file.resolve()))
+        self.assertIsNotNone(row_w)
+        self.assertTrue(row_w.get_style_context().has_class("pk-row-selected"))
+
+        dbus_script = REPO_ROOT / "overlay-os" / "scripts" / "pk-filemanager-dbus.py"
+        self.assertTrue(dbus_script.is_file())
+        spec = importlib.util.spec_from_file_location("pk_fm_dbus_t", str(dbus_script))
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        node_info = Gio.DBusNodeInfo.new_for_xml(mod.FILEMANAGER1_XML)
+        iface = node_info.lookup_interface("org.freedesktop.FileManager1")
+        self.assertIsNotNone(iface)
+        self.assertTrue({"ShowFolders", "ShowItems", "ShowItemProperties"} <= {m.name for m in iface.methods})
+
+        launched = []
+        handler = mod.FileManager1Handler(launcher=launched.append)
+        self.assertEqual(handler.handle_method("ShowItems", [file_uri]), [str(sample_file)])
+        self.assertEqual(handler.handle_method("ShowFolders", [file_uri]), [str(folder)])
+        self.assertEqual(launched, [str(sample_file), str(folder)])
+
 
 if __name__ == "__main__":
     unittest.main()

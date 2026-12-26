@@ -20,7 +20,7 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -180,6 +180,34 @@ class _SettingsGearIcon(Gtk.DrawingArea):
         return False
 
 
+def resolve_target_path_arg(raw: Optional[str]) -> Tuple[Optional[Path], Optional[Path]]:
+    """Résout un chemin ou URI `file://` en `(dossier_cible, fichier_a_selectionner)`."""
+    if not raw:
+        return (None, None)
+    text = str(raw).strip()
+    if not text:
+        return (None, None)
+    if text.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(text)
+        text = urllib.parse.unquote(parsed.path or "")
+        if not text:
+            return (None, None)
+    else:
+        text = os.path.expanduser(text)
+    try:
+        p = Path(text)
+        if p.is_dir():
+            return (p.resolve(), None)
+        if p.is_file():
+            resolved = p.resolve()
+            return (resolved.parent, resolved)
+        if p.parent.is_dir():
+            return (p.parent.resolve(), None)
+    except OSError:
+        return (None, None)
+    return (None, None)
+
+
 class ProjectKWindow(Gtk.Window):
     MODE_SHORT = {
         "local": "LOCAL",
@@ -195,6 +223,8 @@ class ProjectKWindow(Gtk.Window):
         start_timers: bool = True,
         spawn_shell: bool = True,
         export_on_init: bool = True,
+        initial_path: Optional[Union[str, Path]] = None,
+        select_path: Optional[Union[str, Path]] = None,
     ) -> None:
         super().__init__(title="project_k")
         gtk_settings = Gtk.Settings.get_default()
@@ -220,6 +250,20 @@ class ProjectKWindow(Gtk.Window):
 
         self.clipboard_item: Optional[Tuple[Path, bool]] = None
         self.selected_item_path: Optional[Path] = None
+        if initial_path is not None or select_path is not None:
+            t_dir, t_sel = resolve_target_path_arg(str(initial_path) if initial_path is not None else None)
+            if select_path is not None:
+                sel_dir, sel_file = resolve_target_path_arg(str(select_path))
+                if sel_file is not None:
+                    t_sel = sel_file
+                if t_dir is None and sel_dir is not None:
+                    t_dir = sel_dir
+            if t_dir is not None:
+                self.current_dir = t_dir
+            if t_sel is not None:
+                self.selected_item_path = t_sel
+                if t_sel.name.startswith("."):
+                    self.show_hidden = True
         self._nav_history: List[Path] = [self.current_dir]
         self._nav_index: int = 0
         self.sort_by: str = "name"
@@ -259,6 +303,21 @@ class ProjectKWindow(Gtk.Window):
         self.connect("destroy", self._on_window_destroy)
 
         self.refresh_all()
+        if self.selected_item_path is not None:
+            self._update_selected_row_style()
+            target_sel_key = str(self.selected_item_path)
+
+            def _focus_initial_selection() -> bool:
+                row_w = self._row_widgets.get(target_sel_key)
+                if row_w is not None and row_w.get_mapped():
+                    parent = row_w.get_parent()
+                    if parent is not None and parent.get_can_focus():
+                        parent.grab_focus()
+                    elif row_w.get_can_focus():
+                        row_w.grab_focus()
+                return False
+
+            GLib.idle_add(_focus_initial_selection)
         self._sync_ai_pending_controls()
         if start_timers:
             self._poll_timer_id = GLib.timeout_add(600, self._poll_terminal_and_fs)
@@ -3176,12 +3235,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="project_k_app", add_help=True)
     parser.add_argument("--check", action="store_true", help="Vérification non-mutante des dépendances et de la configuration")
     parser.add_argument("--self-test", action="store_true", help="Exécute un auto-test isolé sans lancer l'interface GTK")
+    parser.add_argument("--select", dest="select_path", default=None, help="Fichier à sélectionner dans le dossier")
+    parser.add_argument("path", nargs="?", default=None, help="Dossier, fichier ou URI file:// à ouvrir")
     args, _unknown = parser.parse_known_args()
     if args.check:
         return run_check()
     if args.self_test:
         return run_self_test()
-    win = ProjectKWindow()
+    win = ProjectKWindow(initial_path=args.path, select_path=args.select_path)
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     Gtk.main()

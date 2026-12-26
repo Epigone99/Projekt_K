@@ -250,12 +250,70 @@ deploy_app() {
 [Desktop Entry]
 Name=Fichiers · K
 Comment=Explorateur de fichiers hybride Local/Cloud + Terminal Intégré + Agent IA
-Exec="$PROJECT_ROOT/pkctl" app
+Exec="$PROJECT_ROOT/pkctl" app %U
 Icon=system-file-manager
 Terminal=false
 Type=Application
+MimeType=inode/directory;
 Categories=System;FileTools;Utility;
 EOF
+
+    mkdir -p "$TARGET_HOME/.local/share/dbus-1/services" "$TARGET_HOME/.config"
+    if [[ -f "$PROJECT_ROOT/overlay-os/scripts/pk-filemanager-dbus.py" ]]; then
+        chmod +x "$PROJECT_ROOT/overlay-os/scripts/pk-filemanager-dbus.py"
+    fi
+    cat > "$TARGET_HOME/.local/share/dbus-1/services/org.freedesktop.FileManager1.service" <<EOF
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/bin/python3 "$PROJECT_ROOT/overlay-os/scripts/pk-filemanager-dbus.py"
+EOF
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$TARGET_HOME/.local/share/applications" >/dev/null 2>&1 || true
+    fi
+    if command -v xdg-mime >/dev/null 2>&1; then
+        XDG_CONFIG_HOME="$TARGET_HOME/.config" XDG_DATA_HOME="$TARGET_HOME/.local/share" \
+            xdg-mime default project-k.desktop inode/directory >/dev/null 2>&1 || true
+    fi
+    python3 - "$TARGET_HOME/.config/mimeapps.list" <<'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+orig = p.read_text(encoding="utf-8") if p.is_file() else ""
+lines = orig.splitlines()
+out = []
+in_def = False
+seen_hdr = False
+set_done = False
+for line in lines:
+    s = line.strip()
+    if s.startswith("[") and s.endswith("]"):
+        if in_def and not set_done:
+            out.append("inode/directory=project-k.desktop")
+            set_done = True
+        in_def = (s == "[Default Applications]")
+        if in_def:
+            seen_hdr = True
+        out.append(line)
+        continue
+    if in_def and s.startswith("inode/directory="):
+        if not set_done:
+            out.append("inode/directory=project-k.desktop")
+            set_done = True
+        continue
+    out.append(line)
+if not seen_hdr:
+    if out and out[-1].strip():
+        out.append("")
+    out.append("[Default Applications]")
+    out.append("inode/directory=project-k.desktop")
+elif not set_done:
+    out.append("inode/directory=project-k.desktop")
+updated = "\n".join(out) + "\n"
+if updated != orig:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(updated, encoding="utf-8")
+PYEOF
 
     local _entry _file _name _comment _sub _icon _cats
     for _entry in \
